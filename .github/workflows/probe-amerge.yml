@@ -10,6 +10,8 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install deps
-        run: pip install requests curl_cffi beautifulsoup4
+        run: |
+          pip install playwright
+          python -m playwright install chromium
       - name: Probe
-        run: python3 probe_amerge.py
+        run: python3 probe_amerge2.py
