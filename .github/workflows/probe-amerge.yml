@@ -9,5 +9,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install deps
+        run: pip install requests curl_cffi beautifulsoup4
       - name: Probe
         run: python3 probe_amerge.py
