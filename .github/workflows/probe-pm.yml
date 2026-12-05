@@ -12,4 +12,4 @@ jobs:
       - name: Install deps
         run: pip install requests curl_cffi beautifulsoup4
       - name: Probe
-        run: python3 probe_amerge_pm.py
+        run: python3 probe_amerge_pm3.py
