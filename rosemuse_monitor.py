@@ -5,7 +5,7 @@ ROSEMUSE (Rosé Muse, 大谷映美里监制品牌; 店铺 bunnyapartment.com, Wo
 卖空/补货/上新/折扣监控脚本
 - 走 WooCommerce Store API（wp-json/wc/store/v1/products），brand=1525 只取 Rosé Muse
 - 商品自带真货号 sku（如 RM264JK1013），is_in_stock/on_sale/prices 一应俱全
-- 变体（颜色）级库存接口不提供，按商品级监控
+- 多规格商品按官网变体 ID 监控颜色／尺码；单规格商品仍按商品监控
 - 支持卖空通知 + 补货通知 + 上新通知 + 折扣/回调通知
 - 邮件 + Bark 双通道通知（微信已停用）
 - 首轮运行仅建立基线，不推送任何通知（避免重建刷屏）
@@ -17,9 +17,12 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode
+from html import escape
 
 SHOP = "https://bunnyapartment.com"
 PRODUCTS_API = SHOP + "/wp-json/wc/store/v1/products?per_page=100&page={page}&brand=1525"
+VARIATIONS_API = SHOP + "/wp-json/wc/store/v1/products?"
+VARIATION_BATCH_SIZE = 100
 PRODUCT_URL_TEMPLATE = SHOP + "/product/{}"
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_USER = os.environ.get("SMTP_USER", "")
@@ -155,7 +158,7 @@ def _event_desp(events, heading):
     desp = f"### {heading}\n\n"
     for e in events:
         code_line = f"- 货号: {e['code']}\n" if e.get("code") else ""
-        desp += f"**{e['product_name']}**\n{code_line}- [查看商品]({e['url']})\n"
+        desp += f"**{e['product_name']}**" + (f" - {e['variant_label']}" if e.get("variant_label") else "") + f"\n{code_line}- [查看商品]({e['url']})\n"
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
@@ -212,36 +215,38 @@ def _notify_priceup(events):
     send_bark(title, desp)
 
 def _notify_soldout(events):
+    unit = "个SKU" if all(e.get("variant_label") for e in events) else "条库存变动："
     if len(events) == 1:
         e = events[0]
-        subject = f"🚨 [rosemuse] 卖空: {e['product_name']}（货号{e['code']}）"
-        title = f"[rosemuse]卖空:{e['product_name'][:15]}"
+        subject = f"🚨 [rosemuse] 卖空: {stock_subject(e)}"
+        title = f"[rosemuse]卖空:{e['product_name'][:15]}" + (f" - {e['variant_label']}" if e.get('variant_label') else '')
     else:
-        subject = f"🚨 [rosemuse] {len(events)} 个商品卖空"
+        subject = f"🚨 [rosemuse] {len(events)} {unit}卖空"
         title = f"[rosemuse]{len(events)}个卖空"
     rows = ""
     for e in events:
         img_html = f'<img src="{e["image"]}" style="max-width:120px;max-height:150px;border:1px solid #ddd;">' if e.get("image") else ""
-        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
-    body = f'<html><body><h2 style="color:#e74c3c;">🚨 [rosemuse] 商品卖空告警</h2><p>{len(events)} 个商品卖空:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
+        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{stock_event_name(e)}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
+    body = f'<html><body><h2 style="color:#e74c3c;">🚨 [rosemuse] 商品卖空告警</h2><p>{len(events)} {unit}卖空:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
     desp = _event_desp(events, "[rosemuse] 卖空告警")
     send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
 
 def _notify_restock(events):
+    unit = "个SKU" if all(e.get("variant_label") for e in events) else "条库存变动："
     if len(events) == 1:
         e = events[0]
-        subject = f"📦 [rosemuse] 补货: {e['product_name']}（货号{e['code']}）"
-        title = f"[rosemuse]补货:{e['product_name'][:15]}"
+        subject = f"📦 [rosemuse] 补货: {stock_subject(e)}"
+        title = f"[rosemuse]补货:{e['product_name'][:15]}" + (f" - {e['variant_label']}" if e.get('variant_label') else '')
     else:
-        subject = f"📦 [rosemuse] {len(events)} 个商品补货"
+        subject = f"📦 [rosemuse] {len(events)} {unit}补货"
         title = f"[rosemuse]{len(events)}个补货"
     rows = ""
     for e in events:
         img_html = f'<img src="{e["image"]}" style="max-width:120px;max-height:150px;border:1px solid #ddd;">' if e.get("image") else ""
-        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
-    body = f'<html><body><h2 style="color:#27ae60;">📦 [rosemuse] 补货通知</h2><p>{len(events)} 个商品已补货上架:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
+        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{stock_event_name(e)}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
+    body = f'<html><body><h2 style="color:#27ae60;">📦 [rosemuse] 补货通知</h2><p>{len(events)} {unit}补货:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
     desp = _event_desp(events, "[rosemuse] 补货通知")
     send_email(subject, body)
     send_wechat(title, desp)
@@ -304,6 +309,87 @@ def discover_products():
         time.sleep(PAGE_DELAY)
     return products
 
+def coming_soon(product):
+    return ((product.get("add_to_cart") or {}).get("text") or "").strip().casefold() == "coming soon"
+
+
+def discover_variations(products):
+    """Bulk read known variations. Missing or invalid rows are unknown, not sold out."""
+    owners = {}
+    for product in products:
+        if product.get("type") != "variable" or coming_soon(product):
+            continue
+        for item in product.get("variations") or []:
+            vid = item.get("id")
+            if type(vid) is int and vid > 0:
+                owners[vid] = product["id"]
+
+    ids = sorted(owners)
+    stock = {}
+    for offset in range(0, len(ids), VARIATION_BATCH_SIZE):
+        batch = ids[offset:offset + VARIATION_BATCH_SIZE]
+        wanted = set(batch)
+        try:
+            rows = fetch_json(VARIATIONS_API + urlencode({
+                "type": "variation",
+                "include": ",".join(map(str, batch)),
+                "per_page": len(batch),
+                "_fields": "id,parent,type,sku,variation,is_in_stock,is_purchasable",
+            }), retries=2, base_delay=3)
+            if not isinstance(rows, list):
+                raise ValueError("变体接口未返回列表")
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                vid = row.get("id")
+                if (type(vid) is not int or vid not in wanted or
+                        row.get("parent") != owners[vid] or row.get("type") != "variation"):
+                    continue
+                available = row.get("is_in_stock")
+                purchasable = row.get("is_purchasable")
+                label = row.get("variation")
+                if type(available) is not bool or not isinstance(label, str) or not label.strip():
+                    continue
+                # In-stock but website reports not purchasable: don't infer sold out
+                # or send a false restock. An explicit out-of-stock flag is conclusive.
+                if available and purchasable is not True:
+                    continue
+                stock[str(vid)] = {"in_stock": available, "label": label.strip(),
+                                   "sku": (row.get("sku") or "").strip()}
+        except (OSError, ValueError) as exc:
+            logger.warning("变体批次 %d 未读到，保留旧状态: %s", offset // VARIATION_BATCH_SIZE + 1, exc)
+        if offset + VARIATION_BATCH_SIZE < len(ids):
+            time.sleep(PAGE_DELAY)
+    logger.info("本轮确认 %d/%d 个官网规格", len(stock), len(ids))
+    return stock
+
+
+def variant_event(product, code, url, current, previous):
+    old_stock = previous.get("in_stock") if isinstance(previous, dict) else None
+    if type(old_stock) is not bool or old_stock == current["in_stock"]:
+        return None
+    label = re.sub(r"(?:^|(?<=, ))(?:色|サイズ)\s*[:：]\s*", "", current["label"])
+    label = label.replace(", ", " / ")
+    return {"type": "RESTOCK" if current["in_stock"] else "SOLD_OUT",
+            "product_name": product["name"], "code": code, "variant_label": label,
+            "variant_code": current["sku"], "url": url, "image": product["image"],
+            "time": datetime.now().isoformat()}
+
+
+def stock_subject(event):
+    name = f"{event['product_name']}（货号{event['code']}）"
+    return name + (" - " + event["variant_label"] if event.get("variant_label") else "")
+
+
+def stock_event_name(event):
+    name = escape(event["product_name"])
+    if event.get("variant_label"):
+        name += " - " + escape(event["variant_label"])
+        if event.get("variant_code"):
+            name += "<br>规格货号: " + escape(event["variant_code"])
+    return name
+
+
 def _to_int(v):
     try:
         return int(float(v or 0))
@@ -349,7 +435,7 @@ def save_state(state):
 
 # ======================== 主逻辑 ========================
 def main():
-    if "--test-notify" in sys.argv:
+    if "--test-notify" in sys.argv and "--dry-run" not in sys.argv:
         url = PRODUCT_URL_TEMPLATE.format("353704")
         notify_events([
             {"type": "SOLD_OUT", "product_name": "【测试-卖空】", "code": "RM264JK1013", "url": url, "image": "", "time": datetime.now().isoformat()},
@@ -375,6 +461,7 @@ def main():
     # 首轮运行（无任何历史状态）：只建基线，不推送任何通知
     is_baseline = not product_states
 
+    variants = discover_variations(raw_products)
     current = {}
     events = []
 
@@ -397,8 +484,22 @@ def main():
                 events.append({"type": "NEW", "product_name": info["name"], "code": code, "url": url, "image": info["image"], "time": datetime.now().isoformat()})
                 logger.info(f"🆕 上新: {info['name']}")
 
-        # —— 卖空/补货检测（商品级）——
-        if not is_baseline and prev_skus is not None:
+        # —— 多规格商品只比较各变体，避免重复推送整件卖空/补货 ——
+        if p.get("type") == "variable" or prev_info.get("variants"):
+            old_variants = prev_info.get("variants") or {}
+            info["variants"] = dict(old_variants)
+            for variation in p.get("variations") or []:
+                vid = str(variation.get("id", ""))
+                variant = variants.get(vid)
+                if variant is None:
+                    continue
+                info["variants"][vid] = variant
+                if not is_baseline:
+                    event = variant_event(info, code, url, variant, old_variants.get(vid))
+                    if event:
+                        events.append(event)
+                        logger.info("%s: %s", event["type"], stock_subject(event))
+        elif not is_baseline and not coming_soon(p) and type(prev_skus) is bool:
             if info["in_stock"] and not prev_skus:
                 events.append({"type": "RESTOCK", "product_name": info["name"], "code": code, "url": url, "image": info["image"], "time": datetime.now().isoformat()})
                 logger.info(f"📦 补货: {info['name']}")
@@ -431,12 +532,17 @@ def main():
     # 抓取失败兜底：本轮没看到的商品保留旧状态（避免接口抖动导致状态丢失）
     final_state = {k: v for k, v in prev.items() if k.startswith("_")}
     for pid, info in current.items():
-        final_state[pid] = {"name": info["name"], "sku": info["sku"], "in_stock": info["in_stock"], "price": info["price"], "compare": info["compare"], "image": info["image"]}
+        final_state[pid] = info
     for pid, old in prev.items():
         if not pid.startswith("_") and pid not in current and isinstance(old, dict) and "in_stock" in old:
             final_state[pid] = old
             logger.info(f"本轮未扫到，保留旧状态: {old.get('name', pid)}")
     final_state["_seen"] = sorted(seen)
+    if "--dry-run" in sys.argv:
+        for event in events:
+            logger.info("DRY RUN %s: %s", event["type"], stock_subject(event))
+        logger.info("演练模式：未发通知、未写状态")
+        return
     save_state(final_state)
 
     if is_baseline:
@@ -449,3 +555,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
