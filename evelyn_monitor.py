@@ -283,10 +283,10 @@ def main():
     if "--test-notify" in sys.argv:
         url = DETAIL_URL.format(gid="1_1_EVE-440_1")
         notify_events([
-            {"type": "SOLD_OUT", "product_name": "【测试-卖空】giselle lace ribbon tops", "code": "270650103001", "sku": "色07-F", "url": url, "image": ""},
-            {"type": "RESTOCK", "product_name": "【测试-补货】candy ribbon 3piece setup", "code": "260624789022", "sku": "色09-F", "url": url, "image": ""},
-            {"type": "NEW", "product_name": "【测试-上新】laceup cherie tops", "code": "260650195004", "sku": "色11-M", "url": url, "image": ""},
-            {"type": "SALE", "product_name": "【测试-折扣】mary tulle rib setup", "code": "260624103018", "sku": "色02-S", "url": url, "image": "", "new_price": 15950, "discount": "50%", "compare_txt": "~~¥31,900~~ →"},
+            {"type": "SOLD_OUT", "product_name": "【测试-卖空】センターリボンセットアップ", "code": "EVE-440", "sku": "色07-F", "url": url, "image": ""},
+            {"type": "RESTOCK", "product_name": "【测试-补货】レース使いビッグリボンリブトップス", "code": "EVM-831", "sku": "色09-F", "url": url, "image": ""},
+            {"type": "NEW", "product_name": "【测试-上新】リボンシャツドッキングニット", "code": "EVE-449", "sku": "色11-F", "url": url, "image": ""},
+            {"type": "SALE", "product_name": "【测试-折扣】オリジナルビジューコート", "code": "EVT-197", "sku": "色02-S", "url": url, "image": "", "new_price": 9900, "discount": "50%", "compare_txt": "~~¥19,800~~ →"},
         ])
         return
 
