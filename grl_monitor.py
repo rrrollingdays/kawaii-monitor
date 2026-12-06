@@ -287,7 +287,7 @@ def save_state(state):
 # ======================== 主逻辑 ========================
 def main():
     if "--test-notify" in sys.argv:
-        url = PRODUCT_URL.format("th0731119")
+        url = PRODUCT_URL.format(code="th0731119")
         notify_events([
             {"type": "SOLD_OUT", "product_name": "【测试-卖空】", "code": "th0731119", "url": url, "image": ""},
             {"type": "RESTOCK", "product_name": "【测试-补货】", "code": "zr14861134", "url": url, "image": ""},
@@ -311,7 +311,7 @@ def main():
     current = {}
 
     for code, it in products.items():
-        url = PRODUCT_URL.format(code)
+        url = PRODUCT_URL.format(code=code)
         current[code] = {"name": it["name"], "price": it["price"], "soldout": it["soldout"], "image": it["image"]}
         p = prev_codes.get(code)
         if p is None:
