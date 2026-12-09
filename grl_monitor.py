@@ -290,12 +290,13 @@ def save_state(state):
 def main():
     if "--test-notify" in sys.argv:
         url = PRODUCT_URL.format(code="th0731119")
+        _img = "https://cdn.grail.bz/images/goods/l/tr697/tr697_v12.jpg"
         notify_events([
-            {"type": "SOLD_OUT", "product_name": "【测试-卖空】", "code": "th0731119", "url": url, "image": ""},
-            {"type": "RESTOCK", "product_name": "【测试-补货】", "code": "zr14861134", "url": url, "image": ""},
-            {"type": "NEW", "product_name": "【测试-上新】", "code": "pp2461119", "url": url, "image": ""},
-            {"type": "SALE", "product_name": "【测试-降价】", "code": "dr6641719", "url": url, "image": "", "new_price": 1299, "discount": "35%", "compare_txt": "~~¥1,999~~ →"},
-            {"type": "PRICE_UP", "product_name": "【测试-涨价】", "code": "pm619a1119", "url": url, "image": "", "new_price": 1999, "discount": "12%", "compare_txt": "¥1,799 →"},
+            {"type": "SOLD_OUT", "product_name": "【测试-卖空】", "code": "th0731119", "url": url, "image": _img},
+            {"type": "RESTOCK", "product_name": "【测试-补货】", "code": "zr14861134", "url": url, "image": _img},
+            {"type": "NEW", "product_name": "【测试-上新】", "code": "pp2461119", "url": url, "image": _img},
+            {"type": "SALE", "product_name": "【测试-降价】", "code": "dr6641719", "url": url, "image": _img, "new_price": 1299, "discount": "35%", "compare_txt": "~~¥1,999~~ →"},
+            {"type": "PRICE_UP", "product_name": "【测试-涨价】", "code": "pm619a1119", "url": url, "image": _img, "new_price": 1999, "discount": "12%", "compare_txt": "¥1,799 →"},
         ])
         return
 
