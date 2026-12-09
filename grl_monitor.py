@@ -181,8 +181,10 @@ def _price_notify(events, label, emoji, color):
         title = f"[GRL]{len(events)}个{label}"
     rows = ""
     for e in events:
+        img = f'<img src="{e["image"]}" style="max-width:110px;max-height:140px;border:1px solid #ddd;">' if e.get("image") else ""
         code = f'<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span>' if e.get("code") else ""
-        rows += (f'<tr><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}{code}</td>'
+        rows += (f'<tr><td style="padding:8px;border:1px solid #ddd;">{img}</td>'
+                 f'<td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}{code}</td>'
                  f'<td style="padding:8px;border:1px solid #ddd;">{e.get("compare_txt","")}</td>'
                  f'<td style="padding:8px;border:1px solid #ddd;color:{color};font-weight:bold;">¥{e["new_price"]:,}（{e["discount"]}）</td>'
                  f'<td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>')
