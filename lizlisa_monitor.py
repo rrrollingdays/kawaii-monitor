@@ -15,7 +15,9 @@ from email.mime.multipart import MIMEMultipart
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
+from html import unescape
+from html.parser import HTMLParser
 
 CATEGORY_URLS = [
     "https://www.tokyokawaiilife.jp/fs/lizlisaadmin/c/all-items",
@@ -261,25 +263,87 @@ def _notify_new(events):
     send_wechat(title, desp)
     send_bark(title, desp)
 # ======================== 抓取与解析 ========================
+class PurchaseControls(HTMLParser):
+    """Recognise Japanese FutureShop per-variant controls, not gallery or page buttons."""
+
+    def __init__(self, number):
+        super().__init__()
+        self.number = number
+        self.buy = set()
+        self.unavailable = set()
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        style = attrs.get("style") or ""
+        if ("hidden" in attrs or "disabled" in attrs or attrs.get("aria-hidden") == "true"
+                or re.search(r"\b(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", style, re.I)):
+            return
+        if tag == "input" and attrs.get("type", "").lower() == "image":
+            variant = re.fullmatch(r"varno_(\d+_\d+)", attrs.get("name", ""))
+            src = urlsplit(attrs.get("src", "")).path.rsplit("/", 1)[-1]
+            if variant and src == "AdditionalImageInCartButton.gif" and attrs.get("alt") == "カートに入れる":
+                if attrs.get("aria-disabled") == "true":
+                    self.unavailable.add(variant[1])
+                else:
+                    self.buy.add(variant[1])
+        elif tag == "a":
+            link = urlsplit(attrs.get("href", ""))
+            query = parse_qs(link.query)
+            variant = query.get("variation", [""])[0]
+            if (link.path.endswith("/ArrivalInformationEntry.html")
+                    and query.get("goods") == [self.number]
+                    and re.fullmatch(r"\d+_\d+", variant)):
+                self.unavailable.add(variant)
+
+
+def cell_text(markup):
+    return unescape(re.sub(r"<[^>]+>", "", markup)).strip()
+
+
+def parse_purchase_rows(html, number):
+    table = re.search(
+        r'<table\b[^>]*class=["\'][^"\']*\bFS2_additional_image_tableVariation_table\b[^"\']*["\'][^>]*>(.*?)</table\s*>',
+        html, re.IGNORECASE | re.DOTALL,
+    )
+    if not table or not re.fullmatch(r"\d+-\d+-\d+", number):
+        return []
+    size = ""
+    rows = {}
+    for match in re.finditer(r"<tr\b[^>]*>(.*?)</tr\s*>", table[1], re.IGNORECASE | re.DOTALL):
+        row = match[1]
+        heading = re.search(r"<th\b[^>]*>(.*?)</th\s*>", row, re.IGNORECASE | re.DOTALL)
+        if heading and cell_text(heading[1]):
+            size = cell_text(heading[1])
+        cells = re.findall(r"<td\b[^>]*>(.*?)</td\s*>", row, re.IGNORECASE | re.DOTALL)
+        if not cells or not size:
+            continue
+        colour = cell_text(cells[0])
+        sold_label = r"\bSOLD\s*OUT\b|売り切れ|在庫切れ|在庫なし|売切れ"
+        colour = re.sub(r"\s*[/／]?\s*(?:" + sold_label + r").*$", "", colour, flags=re.IGNORECASE).strip()
+        if not colour:
+            continue
+        controls = PurchaseControls(number)
+        controls.feed("".join(cells[1:]))
+        unavailable = bool(controls.unavailable or re.search(
+            sold_label, " ".join(cell_text(cell) for cell in cells), re.IGNORECASE
+        ))
+        # No positive evidence (or conflicting controls) means unknown, not a stock event.
+        variants = controls.buy | controls.unavailable
+        status = (None if len(variants) > 1 or (controls.buy and unavailable)
+                  else False if controls.buy else True if unavailable else None)
+        key = (colour, size)
+        rows[key] = status if key not in rows else None
+    single_free = {size.casefold() for _, size in rows} == {"free"}
+    return [{"name": colour if single_free else f"{colour} / {size}", "colour": colour,
+             "sold_out": status} for (colour, size), status in rows.items()]
+
+
 def parse_product(html):
     m = re.search(r'<h1[^>]*itemTitle[^>]*>(.*?)</h1>', html, re.DOTALL)
     name = m.group(1).strip() if m else ""
     m2 = re.search(r'商品番号\s*　\s*(.*?)</p>', html, re.DOTALL)
     num = m2.group(1).strip() if m2 else ""
-    m3 = re.search(r'FS2_additional_image_tableVariation[^>]*>(.*?)</div>', html, re.DOTALL)
-    tbl = m3.group(1) if m3 else ""
-    skus = []
-    for tr in re.finditer(r'<tr[^>]*>(.*?)</tr>', tbl, re.DOTALL):
-        tds = re.findall(r'<td[^>]*>(.*?)</td>', tr.group(1), re.DOTALL)
-        if len(tds) < 2:
-            continue
-        raw = tds[0].strip()
-        clean = re.sub(r'<[^>]+>', '', raw).strip()
-        if not clean:
-            continue
-        sold = bool(re.search(r'SOLD\s*OUT', raw, re.IGNORECASE))
-        clean = re.sub(r'\s*/?\s*SOLD\s*OUT\s*$', '', clean, flags=re.IGNORECASE).strip()
-        skus.append({"name": clean, "sold_out": sold})
+    skus = parse_purchase_rows(html, num)
     # 提取价格（FS2_itemPrice_area 区域；打折时通常有原价+现价两个数字）
     price_info = {"price": 0, "compare": 0}
     pm = re.search(r'<div class="FS2_itemPrice_area">(.*?)</div>', html, re.DOTALL)
@@ -377,10 +441,30 @@ def save_state(state):
             json.dump(state, f, ensure_ascii=False)
     except:
         pass
+def observed_skus(info):
+    return {sku["name"]: sku["sold_out"] for sku in info.get("skus", [])
+            if type(sku["sold_out"]) is bool}
+
+
+def merge_observations(previous, current, name):
+    # Version per SKU: old defaults were not real stock evidence. Seed silently
+    # on first reliable observation, and don't overwrite a known value with unknown.
+    verified = set(previous.get("purchase_controls_v2", []))
+    before = previous.get("skus", {})
+    changes = [(key, "SOLD_OUT" if value else "RESTOCK") for key, value in current.items()
+               if key in verified and type(before.get(key)) is bool and before[key] != value]
+    updated = {key: before[key] for key in verified if type(before.get(key)) is bool}
+    updated.update(current)
+    return {"name": name, "skus": updated, "purchase_controls_v2": sorted(updated)}, changes
+
+
 # ======================== 主逻辑 ========================
 def check_product(url):
     try:
-        return url, parse_product(fetch_page_with_retry(url))
+        info = parse_product(fetch_page_with_retry(url))
+        if info["number"] != urlsplit(url).path.rsplit("/", 1)[-1] or not info["name"]:
+            return url, None
+        return url, info
     except Exception as e:
         logger.warning(f"抓取失败: {url} → {e}")
         return url, None
@@ -433,19 +517,18 @@ def main():
         logger.info(f"发现 {len(new_product_urls)} 个新商品链接，立即处理")
         for url in sorted(new_product_urls)[:30]:  # 每轮最多处理30个，防限流
             try:
-                info = parse_product(fetch_page_with_retry(url))
+                _, info = check_product(url)
                 if not info or not info.get("skus"):
                     continue
-                cur = {s["name"]: s["sold_out"] for s in info["skus"]}
-                if not cur:
-                    continue
-                new_state[url] = {"name": info["name"], "skus": cur}
+                cur = observed_skus(info)
+                new_state[url], _ = merge_observations({}, cur, info["name"])
                 new_prices[url] = info.get("price_info", {})
                 seen_urls.add(url)
                 # 上新通知
-                first_sku = next(iter(cur.keys()), "")
+                first = info["skus"][0]
+                first_sku = first["name"]
                 color_images = info.get("color_images", {})
-                sku_image = color_images.get(first_sku, "") or info.get("image", "")
+                sku_image = color_images.get(first["colour"], "") or info.get("image", "")
                 events.append({"type": "NEW", "product_name": info["name"], "sku": first_sku, "number": info.get("number", ""), "url": url, "image": sku_image, "time": datetime.now().isoformat()})
                 logger.info(f"🆕 上新: {info['name']}")
             except Exception as e:
@@ -465,23 +548,21 @@ def main():
             # 跳过已经在全局新品处理里加过的
             if url in new_state:
                 continue
-            cur = {s["name"]: s["sold_out"] for s in info["skus"]}
-            if not cur:
+            if not info["skus"]:
                 continue
-            new_state[url] = {"name": info["name"], "skus": cur}
+            cur = observed_skus(info)
+            changes = []
+            if cur:
+                new_state[url], changes = merge_observations(prev.get(url, {}), cur, info["name"])
             new_prices[url] = info.get("price_info", {})
             color_images = info.get("color_images", {})
-            prev_skus = prev.get(url, {}).get("skus", {})
-            for sn, so in cur.items():
-                was = prev_skus.get(sn, False)
-                # 优先用颜色对应图片，没有就退回主图
-                sku_image = color_images.get(sn, "") or info.get("image", "")
-                if so and not was:
-                    events.append({"type": "SOLD_OUT", "product_name": info["name"], "sku": sn, "number": info.get("number", ""), "url": url, "image": sku_image, "time": datetime.now().isoformat()})
-                    logger.info(f"🚨 卖空: {info['name']} - {sn}")
-                elif not so and was:
-                    events.append({"type": "RESTOCK", "product_name": info["name"], "sku": sn, "number": info.get("number", ""), "url": url, "image": sku_image, "time": datetime.now().isoformat()})
-                    logger.info(f"📦 补货: {info['name']} - {sn}")
+            sku_colours = {sku["name"]: sku["colour"] for sku in info["skus"]}
+            for sn, event_type in changes:
+                sku_image = color_images.get(sku_colours.get(sn, sn), "") or info.get("image", "")
+                events.append({"type": event_type, "product_name": info["name"], "sku": sn,
+                               "number": info.get("number", ""), "url": url, "image": sku_image,
+                               "time": datetime.now().isoformat()})
+                logger.info(f"{event_type}: {info['name']} - {sn}")
 
             # ===== 折扣检测（商品级价格；新商品次轮起对比）=====
             if url in prev:
