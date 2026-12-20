@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Chalmiere (axesfemme-kawaii.com/collections/chalmiere, Shopify 建站) 卖空/补货/上新/折扣监控脚本
+Chalmiere 日本官网系列、SKU 上新与库存监控
 - 走 Shopify 官方 products.json 接口，无需解析 HTML，每轮几个请求扫全站
 - variant.available 字段直接给出有货/卖空，精确到颜色
 - 支持卖空通知 + 补货通知 + 上新通知 + 折扣/回调通知
@@ -19,9 +19,6 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
-SHOP = "https://axesfemme-kawaii.com"
-COLLECTION_JSON = SHOP + "/collections/chalmiere/products.json?limit=250&page={page}"
-PRODUCT_URL_TEMPLATE = SHOP + "/products/{}"
 OFFICIAL_ARCHIVE = "https://shop.axesfemme.com/catalog/chalmiere/specialarchive.html"
 OFFICIAL_SERIES_STATE = "_official_series"
 SMTP_SERVER = "smtp.gmail.com"
@@ -47,7 +44,7 @@ BARK_URL = os.environ.get("BARK_URL", "").rstrip("/")
 REQUEST_TIMEOUT = 20
 PAGE_DELAY = 2            # 翻页间隔（秒），礼貌抓取
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-# Shopify 反爬：UA/Accept 过简会触发 429，必须用完整浏览器头
+# HTTP headers for the public Japanese catalog
 BASE_HEADERS = {
     "User-Agent": USER_AGENT,
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -127,226 +124,6 @@ def send_bark(title, desp):
     except Exception as e:
         logger.error(f"Bark 推送失败: {e}")
     return False
-
-def notify_events(events):
-    if not events:
-        return
-    soldout_events = [e for e in events if e["type"] == "SOLD_OUT"]
-    restock_events = [e for e in events if e["type"] == "RESTOCK"]
-    new_events = [e for e in events if e["type"] == "NEW"]
-    sale_events = [e for e in events if e["type"] == "SALE"]
-    priceup_events = [e for e in events if e["type"] == "PRICE_UP"]
-    if new_events:
-        _notify_new(new_events)
-    if sale_events:
-        _notify_sale(sale_events)
-    if priceup_events:
-        _notify_priceup(priceup_events)
-    if soldout_events:
-        _notify_soldout(soldout_events)
-    if restock_events:
-        _notify_restock(restock_events)
-
-def _event_rows(events):
-    rows = ""
-    for e in events:
-        img_html = f'<img src="{e["image"]}" style="max-width:120px;max-height:150px;border:1px solid #ddd;">' if e.get("image") else ""
-        code_html = f'<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span>' if e.get("code") else ""
-        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}{code_html}<br><span style="color:#999;font-size:12px;">{e.get("sku", "")}</span></td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
-    return rows
-
-def _event_desp(events, heading):
-    desp = f"### {heading}\n\n"
-    for e in events:
-        code_line = f"- 货号: {e['code']}\n" if e.get("code") else ""
-        desp += f"**{e['product_name']}**\n{code_line}- SKU: {e.get('sku', '全色')}\n- [查看商品]({e['url']})\n"
-        if e.get("image"):
-            desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
-        desp += "\n"
-    return desp
-
-def _notify_sale(events):
-    if len(events) == 1:
-        e = events[0]
-        subject = f"📉 [chalmiere] 折扣: {e['product_name']} -{e['discount']}"
-        title = f"[chalmiere]折扣:{e['product_name'][:15]} -{e['discount']}"
-    else:
-        subject = f"📉 [chalmiere] {len(events)} 个商品限时折扣"
-        title = f"[chalmiere]{len(events)}个折扣"
-    rows = ""
-    for e in events:
-        img_html = f'<img src="{e["image"]}" style="max-width:120px;max-height:150px;border:1px solid #ddd;">' if e.get("image") else ""
-        code_html = f'<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span>' if e.get("code") else ""
-        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}{code_html}</td><td style="padding:8px;border:1px solid #ddd;">{e.get("compare_txt", "")}</td><td style="padding:8px;border:1px solid #ddd;color:#c0392b;font-weight:bold;">¥{e["new_price"]:,}（-{e["discount"]}）</td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
-    body = f'<html><body><h2 style="color:#c0392b;">📉 [chalmiere] 限时折扣</h2><p>{len(events)} 个商品降价:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
-    desp = "### [chalmiere] 限时折扣\n\n"
-    for e in events:
-        code_line = f"- 货号: {e['code']}\n" if e.get("code") else ""
-        desp += f"**{e['product_name']}**\n{code_line}- {e.get('compare_txt', '')}→ **¥{e['new_price']:,}**（-{e['discount']}）\n- [查看商品]({e['url']})\n"
-        if e.get("image"):
-            desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
-        desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
-
-def _notify_priceup(events):
-    if len(events) == 1:
-        e = events[0]
-        subject = f"📈 [chalmiere] 回调: {e['product_name']} +{e['discount']}"
-        title = f"[chalmiere]回调:{e['product_name'][:15]} +{e['discount']}"
-    else:
-        subject = f"📈 [chalmiere] {len(events)} 个商品价格回调"
-        title = f"[chalmiere]{len(events)}个回调"
-    rows = ""
-    for e in events:
-        img_html = f'<img src="{e["image"]}" style="max-width:120px;max-height:150px;border:1px solid #ddd;">' if e.get("image") else ""
-        code_html = f'<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span>' if e.get("code") else ""
-        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}{code_html}</td><td style="padding:8px;border:1px solid #ddd;">{e.get("compare_txt", "")}</td><td style="padding:8px;border:1px solid #ddd;color:#27ae60;font-weight:bold;">¥{e["new_price"]:,}（+{e["discount"]}）</td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
-    body = f'<html><body><h2 style="color:#27ae60;">📈 [chalmiere] 价格回调</h2><p>{len(events)} 个商品涨价:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
-    desp = "### [chalmiere] 价格回调\n\n"
-    for e in events:
-        code_line = f"- 货号: {e['code']}\n" if e.get("code") else ""
-        desp += f"**{e['product_name']}**\n{code_line}- {e.get('compare_txt', '')}→ **¥{e['new_price']:,}**（+{e['discount']}）\n- [查看商品]({e['url']})\n"
-        if e.get("image"):
-            desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
-        desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
-
-def _notify_soldout(events):
-    if len(events) == 1:
-        e = events[0]
-        subject = f"🚨 [chalmiere] 卖空: {e['product_name']}（货号{e['code']}） - {e['sku']}"
-        title = f"[chalmiere]卖空:{e['product_name'][:15]}"
-    else:
-        subject = f"🚨 [chalmiere] {len(events)} 个SKU卖空"
-        title = f"[chalmiere]{len(events)}个SKU卖空"
-    rows = ""
-    for e in events:
-        img_html = f'<img src="{e["image"]}" style="max-width:120px;max-height:150px;border:1px solid #ddd;">' if e.get("image") else ""
-        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;color:#e74c3c;font-weight:bold;">{e["sku"]}</td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
-    body = f'<html><body><h2 style="color:#e74c3c;">🚨 [chalmiere] 商品卖空告警</h2><p>{len(events)} 个SKU卖空:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
-    desp = _event_desp(events, "[chalmiere] 卖空告警")
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
-
-def _notify_restock(events):
-    if len(events) == 1:
-        e = events[0]
-        subject = f"📦 [chalmiere] 补货: {e['product_name']}（货号{e['code']}） - {e['sku']}"
-        title = f"[chalmiere]补货:{e['product_name'][:15]}"
-    else:
-        subject = f"📦 [chalmiere] {len(events)} 个SKU补货"
-        title = f"[chalmiere]{len(events)}个SKU补货"
-    rows = ""
-    for e in events:
-        img_html = f'<img src="{e["image"]}" style="max-width:120px;max-height:150px;border:1px solid #ddd;">' if e.get("image") else ""
-        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;color:#27ae60;font-weight:bold;">{e["sku"]}</td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
-    body = f'<html><body><h2 style="color:#27ae60;">📦 [chalmiere] 补货通知</h2><p>{len(events)} 个SKU已补货上架:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
-    desp = _event_desp(events, "[chalmiere] 补货通知")
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
-
-def _notify_new(events):
-    if len(events) == 1:
-        e = events[0]
-        subject = f"🆕 [chalmiere] 上新: {e['product_name']}（货号{e['code']}）"
-        title = f"[chalmiere]上新:{e['product_name'][:15]}"
-    else:
-        subject = f"🆕 [chalmiere] {len(events)} 个商品上新"
-        title = f"[chalmiere]{len(events)}个上新"
-    rows = ""
-    for e in events:
-        img_html = f'<img src="{e["image"]}" style="max-width:120px;max-height:150px;border:1px solid #ddd;">' if e.get("image") else ""
-        rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;">{e["sku"]}</td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
-    body = f'<html><body><h2 style="color:#e67e22;">🆕 [chalmiere] 上新通知</h2><p>{len(events)} 个新商品上架:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
-    desp = _event_desp(events, "[chalmiere] 上新通知")
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
-
-# ======================== 抓取与解析 ========================
-def fetch_json(url, retries=4, base_delay=5):
-    """带重试的 JSON 抓取（429/5xx 退避）"""
-    for attempt in range(1, retries + 1):
-        try:
-            req = Request(url, headers=dict(BASE_HEADERS, Accept="application/json,text/plain,*/*"))
-            with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except HTTPError as e:
-            if e.code in (429, 500, 502, 503) and attempt < retries:
-                delay = base_delay * (2 ** (attempt - 1))
-                logger.warning(f"HTTP {e.code}，{delay}s 后重试 ({attempt}/{retries}): {url}")
-                time.sleep(delay)
-                continue
-            raise
-        except Exception:
-            if attempt < retries:
-                time.sleep(base_delay * (2 ** (attempt - 1)))
-                continue
-            raise
-
-def discover_products():
-    """翻页拉取全站商品 JSON（每页最多 250 个）"""
-    products = []
-    page = 1
-    while True:
-        data = fetch_json(COLLECTION_JSON.format(page=page))
-        batch = data.get("products", [])
-        products.extend(batch)
-        if len(batch) < 250:
-            break
-        page += 1
-        if page > 20:   # 保险：最多 20 页（5000 商品）
-            break
-        time.sleep(PAGE_DELAY)
-    return products
-
-def parse_product(p):
-    """把 Shopify 商品 JSON 规整为监控内部结构"""
-    skus = {}
-    color_images = {}
-    prices = []
-    for v in p.get("variants", []):
-        title = (v.get("title") or "").strip()
-        if not title:
-            title = (v.get("option1") or "DEFAULT").strip()
-        skus[title] = bool(v.get("available", False))
-        try:
-            prices.append(int(float(v.get("price") or 0)))
-        except (ValueError, TypeError):
-            pass
-        fi = v.get("featured_image") or {}
-        src = fi.get("src") if isinstance(fi, dict) else None
-        if src and title not in color_images:
-            color_images[title] = src
-    # 商品价 = 最低 variant 价；compare = 任一 variant 的 compare_at_price 中高于现价的
-    price = min(prices) if prices else 0
-    compare = 0
-    for v in p.get("variants", []):
-        try:
-            c = int(float(v.get("compare_at_price") or 0))
-        except (ValueError, TypeError):
-            c = 0
-        if c > price:
-            compare = c
-            break
-    image = ""
-    imgs = p.get("images") or []
-    if imgs:
-        image = imgs[0].get("src", "")
-    return {
-        "name": p.get("title", ""),
-        "skus": skus,
-        "price": price,
-        "compare": compare,
-        "image": image,
-        "color_images": color_images,
-    }
 
 def official_url(value):
     url = urlsplit(urljoin(OFFICIAL_ARCHIVE, unescape(value)))
@@ -503,133 +280,280 @@ def save_state(state):
         json.dump(state, f, ensure_ascii=False)
     os.replace(temporary, STATE_FILE)
 
-# ======================== 主逻辑 ========================
+# ======================== 日本官网商品库存 ========================
+JP_CATALOG = ("https://shop.axesfemme.com/Form/Product/ProductList.aspx"
+              "?bid=chalmiere&dpcnt=60&shop=0&sort=07&udns=0")
+JP_STATE_KEY = "_japan_online_v1"
+CATALOG_COUNT = re.compile(r"全\s*(\d+)\s*件\s*\(\s*(\d+)\s*/\s*(\d+)\s*\)")
+VARIATION = re.compile(r"""<li\b(?=[^>]*\bclass\s*=\s*["'][^"']*\bmultiVariation__inner\b)[^>]*>.*?</li\s*>""", re.I | re.S)
+LABELS = {"NEW": "商品上新", "NEW_SKU": "新增SKU", "RESTOCK": "SKU补货",
+          "SOLD_OUT": "SKU卖空", "SALE": "商品降价", "PRICE_UP": "商品涨价"}
+ICON = {"NEW": "🆕", "NEW_SKU": "🆕", "RESTOCK": "📦",
+        "SOLD_OUT": "🚨", "SALE": "📉", "PRICE_UP": "📈"}
+
+
+class JapanGrid(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.urls = {}
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag != "a" or "productlist__item--link" not in (attrs.get("class") or "").split():
+            return
+        href = attrs.get("href")
+        if not href:
+            return
+        u = official_url(href)
+        path = urlsplit(u).path
+        m = re.search(r"/brandproduct/chalmiere/0/([a-z0-9]+)(?:/|$)", path, re.I)
+        if m:
+            self.urls.setdefault(m[1].upper(), u)
+
+
+def japan_catalog(fetch=fetch_official_html):
+    products = {}
+    total_expected = None
+    for page in range(1, 21):
+        html = fetch(f"{JP_CATALOG}&pno={page}")
+        counts = set(CATALOG_COUNT.findall(html))
+        if len(counts) != 1:
+            raise ValueError("日本站商品列表没有可靠分页标记")
+        total, current, last = map(int, counts.pop())
+        total_expected = total if total_expected is None else total_expected
+        grid = JapanGrid()
+        grid.feed(html)
+        if not grid.urls or page != current or total != total_expected or products.keys() & grid.urls.keys():
+            raise ValueError(f"日本站商品目录分页不完整或重复：{page}/{last}")
+        products.update(grid.urls)
+        if current == last:
+            if len(products) != total:
+                raise ValueError(f"日本站目录计数不符：{len(products)}/{total}")
+            return products
+    raise ValueError("日本站目录超出分页上限")
+
+
+def clean_text(fragment):
+    return " ".join(unescape(re.sub(r"<[^>]+>", "", fragment)).split())
+
+
+def marked_text(fragment, cls):
+    found = re.search(r'<(?:p|span)\b[^>]*class=["\'][^"\']*\b' + re.escape(cls) +
+                      r'\b[^"\']*["\'][^>]*>(.*?)</(?:p|span)>', fragment, re.I | re.S)
+    return clean_text(found[1]) if found else ""
+
+
+class VariationControls(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.fields = {}
+        self.carts = []
+        self.image = ""
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        name = a.get("id") or a.get("name") or ""
+        if tag == "input" and a.get("type") == "hidden":
+            for suffix in ("hfProductId", "hfVariationId", "htArrivalMailKbn"):
+                if name.endswith(suffix):
+                    self.fields[suffix] = a.get("value") or ""
+        if tag in ("a", "button", "input") and re.search(r"rAddCartVariationList.*(?:lbCartAddVariationList|btnCartAddVariationList)$", name):
+            inactive = (("disabled" in a) or a.get("aria-disabled") == "true"
+                        or re.search(r"\b(?:disabled|_disabled)\b", a.get("class") or "")
+                        or re.search(r"display\s*:\s*none", a.get("style") or "", re.I))
+            if not inactive and (tag != "a" or "__doPostBack" in (a.get("href") or "")):
+                self.carts.append(name)
+        if tag == "img" and "/Contents/ProductImages/" in (a.get("src") or "") and not self.image:
+            self.image = official_url(a["src"])
+
+
+def parse_japan_product(code, url, html):
+    url = official_url(url)
+    name = re.search(r'<h3\b[^>]*class=["\'][^"\']*\bproductName\b[^"\']*["\'][^>]*>(.*?)</h3>', html, re.I | re.S)
+    if not name:
+        raise ValueError("不是可识别的日本站商品页")
+    variants = {}
+    sizes = set()
+    blocks = VARIATION.findall(html)
+    for block in blocks:
+        controls = VariationControls()
+        controls.feed(block)
+        key = controls.fields.get("hfVariationId", "")
+        color, size = marked_text(block, "variationName"), marked_text(block, "_valText")
+        if (controls.fields.get("hfProductId") != code or not re.fullmatch(re.escape(code) + r"\d+", key)
+                or not color or not size or key in variants or (color, size) in sizes):
+            raise ValueError(f"日本站规格无法确认：{code}")
+        sizes.add((color, size))
+        stock = marked_text(block, "_stockText")
+        soldout = bool(re.search(r"SOLD\s*OUT|在庫なし|在庫切れ|完売|販売終了", stock, re.I))
+        if controls.carts and not soldout:
+            buyable = True
+        elif soldout and not controls.carts:
+            buyable = False
+        else:
+            # 上线前、仅发售提醒、模板不明均保持未知；仍记录其真实规格身份。
+            buyable = None
+        variants[key] = {"label": f"{color} / {size}", "buyable": buyable, "image": controls.image}
+    if not variants:
+        raise ValueError(f"日本站没有可确认的规格表：{code}")
+    result = {"name": clean_text(name[1]), "url": url, "variants": variants}
+    for prefix, key in [("_after", "price"), ("_before", "compare")]:
+        block = re.search(r'<p\b[^>]*class=["\'][^"\']*\bproductPrice\s+' + prefix +
+                          r'\b[^"\']*["\'][^>]*>(.*?)</p>', html, re.I | re.S)
+        value = re.sub(r"\D", "", marked_text(block[1], "_price")) if block else ""
+        result[key] = int(value) if value else 0
+    return result
+
+
+def product_events(code, before, after, suppress_new=False):
+    def event(kind, sku="", image="", variant_id="", **extra):
+        return {"type": kind, "name": after["name"], "code": code, "sku": sku,
+                "image": image, "url": after["url"], "variant": variant_id, **extra}
+
+    if before is None:
+        if suppress_new:
+            return []
+        return [event("NEW", "、".join(v["label"] for v in after["variants"].values()))]
+    events = []
+    for key, cur in after["variants"].items():
+        old = before["variants"].get(key)
+        if old is None:
+            state = {True: "可购", False: "售罄", None: "暂不可核实"}[cur["buyable"]]
+            events.append(event("NEW_SKU", cur["label"], cur["image"], key, note=state))
+        elif type(old["buyable"]) is bool and type(cur["buyable"]) is bool and old["buyable"] != cur["buyable"]:
+            kind = "RESTOCK" if cur["buyable"] else "SOLD_OUT"
+            events.append(event(kind, cur["label"], cur["image"], key))
+    old_price, price = before.get("price", 0), after.get("price", 0)
+    if old_price and price and old_price != price:
+        events.append(event("SALE" if price < old_price else "PRICE_UP",
+                            note=f"¥{old_price:,} → ¥{price:,}"))
+    return events
+
+
+def send_japan_alerts(kind, batch):
+    e = batch[0]
+    if len(batch) == 1:
+        subject = f"{ICON[kind]} [chalmiere] {LABELS[kind]}: {e['name']}（货号{e['code']}）"
+    else:
+        subject = f"{ICON[kind]} [chalmiere] {len(batch)} 个{LABELS[kind]}"
+    if kind == "NEW_SKU":
+        subject = subject.replace("新增SKU", "新增SKU上新")
+    lines = []
+    for e in batch:
+        suffix = f"（{e['note']}）" if e.get("note") else ""
+        label = f"{e['name']}｜货号 {e['code']}｜{e['sku']}{suffix}"
+        image = f'<img width="100" src="{escape(e["image"], quote=True)}">' if e["image"] else ""
+        lines.append(f'<p>{image}<a href="{escape(e["url"], quote=True)}">{escape(label)}</a></p>')
+    sent = send_email(subject, "<html><body><p>日本官网</p>" + "".join(lines) + "</body></html>")
+    if sent or not (SMTP_USER and SMTP_PASSWORD):
+        bark = send_bark(subject, "\n".join(f"{e['code']} {e['sku']} {e.get('note', '')}\n{e['url']}" for e in batch))
+        return sent or bark
+    return False
+
+
+def load_japan_snapshot(catalog, fetch=fetch_official_html, workers=3):
+    from concurrent.futures import ThreadPoolExecutor
+    def one(entry):
+        code, url = entry
+        try:
+            return code, parse_japan_product(code, url, fetch(url))
+        except Exception as exc:
+            logger.warning("跳过当前无法核实的规格表：%s (%s)", code, type(exc).__name__)
+            return code, None
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return {code: result for code, result in pool.map(one, catalog.items()) if result is not None}
+
+
+def reconcile_japan(previous, current, official_codes=(), catalog_codes=()):
+    baseline = not previous
+    products = dict(previous.get("products", {})) if previous else {}
+    pending = dict(previous.get("pending", {})) if previous else {}
+    baseline_unparsed = (set(previous.get("baseline_unparsed", [])) if previous
+                         else set(catalog_codes) - current.keys())
+    for code, result in current.items():
+        before = products.get(code)
+        if not baseline:
+            for event in product_events(code, before, result, code.lower() in official_codes or code in baseline_unparsed):
+                group = "stock" if event["type"] in ("RESTOCK", "SOLD_OUT") else (
+                    "price" if event["type"] in ("SALE", "PRICE_UP") else event["type"])
+                pending[f"{code}:{event['variant']}:{group}"] = event
+        if before:
+            variants = dict(before["variants"])
+            for key, v in result["variants"].items():
+                if key not in variants or v["buyable"] is not None:
+                    variants[key] = v
+            result = {**result, "variants": variants,
+                      "price": result["price"] or before.get("price", 0)}
+        products[code] = result
+        baseline_unparsed.discard(code)
+    # 规格缺失或未知不算售罄。通知失败后只重试仍能在本轮官网复核的通知。
+    return {"products": products, "pending": pending, "baseline_unparsed": sorted(baseline_unparsed)}
+
+
+def deliver_japan_pending(pending, current, notify=send_japan_alerts):
+    for kind in LABELS:
+        batch = {}
+        for key, event in pending.items():
+            if event["type"] != kind or event["code"] not in current:
+                continue
+            variant_id = event["variant"]
+            variant = current[event["code"]]["variants"].get(variant_id)
+            if kind == "NEW_SKU":
+                if variant is None:
+                    continue
+                state = {True: "可购", False: "售罄", None: "暂不可核实"}[variant["buyable"]]
+                event = {**event, "note": state}
+            if kind in ("RESTOCK", "SOLD_OUT"):
+                if f"{event['code']}:{variant_id}:NEW_SKU" in pending:
+                    continue
+                if not variant or variant["buyable"] is not (kind == "RESTOCK"):
+                    continue
+            batch[key] = event
+        if batch and notify(kind, list(batch.values())):
+            for key in batch:
+                del pending[key]
+
+
+def check_japan_stock(state, *, dry_run=False):
+    catalog = japan_catalog()
+    previous = state.get(JP_STATE_KEY)
+    current = load_japan_snapshot(catalog)
+    if len(current) < max(1, len(catalog) * 0.85):
+        raise ValueError(f"日本站规格读取覆盖率不足：{len(current)}/{len(catalog)}；不报警、不改基线")
+    if dry_run:
+        logger.info("日本站只读验证：%d/%d 商品、%d 规格；无邮件、无状态写入",
+                    len(current), len(catalog), sum(len(v["variants"]) for v in current.values()))
+        return
+    updated = reconcile_japan(previous, current, set(state.get(OFFICIAL_SERIES_STATE, {}).get("codes", [])), catalog.keys())
+    state[JP_STATE_KEY] = updated
+    # 不继承旧海外站状态；第一次只建日本站基线。
+    if previous is None:
+        logger.info("日本站库存基线：%d/%d 商品、%d 规格，不重发历史通知",
+                    len(current), len(catalog), sum(len(v["variants"]) for v in current.values()))
+    deliver_japan_pending(updated["pending"], current)
+    save_state(state)
+    logger.info("日本站商品规格复核 %d/%d；待送达 %d 条", len(current), len(catalog), len(updated["pending"]))
+
 def main():
     if "--check-official-series" in sys.argv:
-        now = datetime.now(timezone.utc)
-        cards = official_series_cards(fetch_official_html(OFFICIAL_ARCHIVE), now)
+        cards = official_series_cards(fetch_official_html(OFFICIAL_ARCHIVE), datetime.now(timezone.utc))
         latest = next(reversed(cards.values()))
         logger.info("官网已公开 %d 个系列，目录末条：%s，货号 %s",
                     len(cards), latest["name"], "、".join(official_series_codes(latest["url"], fetch_official_html)))
         return
-    if "--test-notify" in sys.argv:
-        url = PRODUCT_URL_TEMPLATE.format("ld649x47c")
-        notify_events([
-            {"type": "SOLD_OUT", "product_name": "【测试-卖空】", "code": "ld649x47c", "sku": "LD649X47C00113", "url": url, "image": "", "time": datetime.now().isoformat()},
-            {"type": "RESTOCK", "product_name": "【测试-补货】", "code": "ld341x39c", "sku": "LD341X39C00124", "url": url, "image": "", "time": datetime.now().isoformat()},
-            {"type": "NEW", "product_name": "【测试-上新】", "code": "sq638x21c", "sku": "SQ638X21C00113", "url": url, "image": "", "time": datetime.now().isoformat()},
-            {"type": "SALE", "product_name": "【测试-折扣】", "code": "ts161x03c", "sku": "全色", "url": url, "image": "", "new_price": 11550, "discount": "30%", "compare_txt": "~~¥16,500~~ →", "time": datetime.now().isoformat()},
-        ])
+    if "--check-japan-stock" in sys.argv:
+        check_japan_stock({}, dry_run=True)
         return
-
-    prev = load_state()
+    state = load_state()
     try:
-        official_series = check_official_series(prev)
-        if official_series != prev.get(OFFICIAL_SERIES_STATE):
-            prev[OFFICIAL_SERIES_STATE] = official_series
-            save_state(prev)
+        official_series = check_official_series(state)
+        if official_series != state.get(OFFICIAL_SERIES_STATE):
+            state[OFFICIAL_SERIES_STATE] = official_series
+            save_state(state)
     except Exception:
         logger.exception("日本官网系列检查失败，保留已见记录")
-    # 用户只授权日本本土站。保留日本官网系列通知，不运行海外商城的商品监控。
-    logger.info("Chalmiere 仅运行日本官网系列检查；海外站商品监控已停止")
-    return
+    check_japan_stock(state)
 
-    official_codes = set(prev.get(OFFICIAL_SERIES_STATE, {}).get("codes", []))
-
-    raw_products = discover_products()
-    if not raw_products:
-        logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
-        return
-
-    seen = set(prev.get("_seen", []))
-    # 双保险：_seen 为空但已有商品状态，从旧状态恢复
-    product_states = {k: v for k, v in prev.items() if not k.startswith("_")}
-    if not seen and product_states:
-        seen = set(product_states.keys())
-        logger.info(f"从旧状态恢复 {len(seen)} 个已见商品")
-
-    # 首轮运行（无任何历史状态）：只建基线，不推送任何通知
-    is_baseline = not product_states
-
-    current = {}
-    events = []
-
-    for p in raw_products:
-        handle = p.get("handle", "")
-        if not handle:
-            continue
-        url = PRODUCT_URL_TEMPLATE.format(handle)
-        info = parse_product(p)
-        if not info["skus"]:
-            continue
-        current[handle] = info
-
-        color_images = info["color_images"]
-        prev_info = prev.get(handle, {})
-        prev_skus = prev_info.get("skus", {}) if isinstance(prev_info, dict) else {}
-
-        # —— 上新检测 ——
-        if handle not in seen:
-            seen.add(handle)
-            if not is_baseline and handle.casefold() not in official_codes:
-                first_sku = next(iter(info["skus"].keys()), "")
-                sku_image = color_images.get(first_sku, "") or info["image"]
-                events.append({"type": "NEW", "product_name": info["name"], "code": handle, "sku": first_sku, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
-                logger.info(f"🆕 上新: {info['name']}")
-
-        # —— 卖空/补货检测 ——
-        if not is_baseline and prev_skus:
-            for sn, so in info["skus"].items():
-                was = prev_skus.get(sn, False)
-                sku_image = color_images.get(sn, "") or info["image"]
-                if so and not was:
-                    events.append({"type": "RESTOCK", "product_name": info["name"], "code": handle, "sku": sn, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
-                    logger.info(f"📦 补货: {info['name']} - {sn}")
-                elif not so and was:
-                    events.append({"type": "SOLD_OUT", "product_name": info["name"], "code": handle, "sku": sn, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
-                    logger.info(f"🚨 卖空: {info['name']} - {sn}")
-
-        # —— 折扣/回调检测（对比上轮价格）——
-        if not is_baseline and prev_info.get("price"):
-            old_price = prev_info["price"]
-            new_price = info["price"]
-            if new_price and new_price != old_price:
-                if new_price > old_price:
-                    rise = round((new_price / old_price - 1) * 100)
-                    if rise >= 2:
-                        events.append({"type": "PRICE_UP", "product_name": info["name"], "code": handle, "sku": "全色", "url": url, "image": info["image"], "new_price": new_price, "discount": f"{rise}%", "compare_txt": f"¥{old_price:,} →", "time": datetime.now().isoformat()})
-                        logger.info(f"📈 回调: {info['name']} ¥{old_price:,}→¥{new_price:,}")
-                else:
-                    if info["compare"] and info["compare"] > new_price:
-                        base_price, compare_txt = info["compare"], f"~~¥{info['compare']:,}~~ →"
-                    else:
-                        base_price, compare_txt = old_price, f"¥{old_price:,} →"
-                    discount = round((1 - new_price / base_price) * 100)
-                    if discount >= 2:
-                        events.append({"type": "SALE", "product_name": info["name"], "code": handle, "sku": "全色", "url": url, "image": info["image"], "new_price": new_price, "discount": f"{discount}%", "compare_txt": compare_txt, "time": datetime.now().isoformat()})
-                        logger.info(f"📉 折扣: {info['name']} ¥{old_price:,}→¥{new_price:,}")
-
-    logger.info(f"本轮扫描完成: {len(current)} 个商品, {len(events)} 个变化")
-
-    # 抓取失败兜底：本轮没看到的商品保留旧状态（避免接口抖动导致状态丢失）
-    final_state = {k: v for k, v in prev.items() if k.startswith("_")}
-    for h, info in current.items():
-        final_state[h] = {"name": info["name"], "skus": info["skus"], "price": info["price"], "compare": info["compare"], "image": info["image"]}
-    for h, old in prev.items():
-        if not h.startswith("_") and h not in current and isinstance(old, dict) and old.get("skus"):
-            final_state[h] = old
-            logger.info(f"本轮未扫到，保留旧状态: {old.get('name', h)}")
-    final_state["_seen"] = sorted(seen)
-    save_state(final_state)
-
-    if is_baseline:
-        logger.info(f"首轮基线建立完成: {len(current)} 个商品已记录，本轮不推送任何通知")
-    elif events:
-        notify_events(events)
-    else:
-        logger.info("本轮无变化")
-    product_count = sum(not key.startswith("_") for key in final_state)
-    logger.info("状态已保存（共 %d 个商品，已见 %d 个）", product_count, len(seen))
 
 if __name__ == "__main__":
     main()
