@@ -529,7 +529,11 @@ def main():
             prev[OFFICIAL_SERIES_STATE] = official_series
             save_state(prev)
     except Exception:
-        logger.exception("官网系列检查失败，保留已见记录，继续 Shopify 检查")
+        logger.exception("日本官网系列检查失败，保留已见记录")
+    # 用户只授权日本本土站。保留日本官网系列通知，不运行海外商城的商品监控。
+    logger.info("Chalmiere 仅运行日本官网系列检查；海外站商品监控已停止")
+    return
+
     official_codes = set(prev.get(OFFICIAL_SERIES_STATE, {}).get("codes", []))
 
     raw_products = discover_products()
