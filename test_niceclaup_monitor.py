@@ -20,6 +20,7 @@ class MonitorTests(unittest.TestCase):
         self.state["_goods"].update({g: dict(info, skus=copy.deepcopy(SKU)) for g, info in self.other.items()})
         self.state["_seen_goods"].extend(self.other)
         self.events = []
+        self.delisted_delivery_success = True
 
     def run_round(self, status, listed=False, skus=None, all_transient=False):
         goods = self.other | ({GID: ITEM} if listed else {})
@@ -29,7 +30,10 @@ class MonitorTests(unittest.TestCase):
             if gid == GID:
                 return (copy.deepcopy(skus or SKU), 11000, OK) if status == OK else (None, 0, status)
             return copy.deepcopy(SKU), 0, OK
-        with patch.object(m, "fetch_list_goods", return_value=goods), patch.object(m, "fetch_item_state", side_effect=fetch), patch.object(m, "load_state", return_value=copy.deepcopy(self.state)), patch.object(m, "save_state", side_effect=lambda s: setattr(self, "state", copy.deepcopy(s))), patch.object(m, "notify_events", side_effect=lambda e: self.events.extend(copy.deepcopy(e))), patch.object(m.time, "sleep"), patch.object(m.sys, "argv", ["niceclaup_monitor.py"]):
+        def notify(events):
+            self.events.extend(copy.deepcopy(events))
+            return self.delisted_delivery_success
+        with patch.object(m, "fetch_list_goods", return_value=goods), patch.object(m, "fetch_item_state", side_effect=fetch), patch.object(m, "load_state", return_value=copy.deepcopy(self.state)), patch.object(m, "save_state", side_effect=lambda s: setattr(self, "state", copy.deepcopy(s))), patch.object(m, "notify_events", side_effect=notify), patch.object(m.time, "sleep"), patch.object(m.sys, "argv", ["niceclaup_monitor.py"]):
             m.main()
 
     def test_temporary_failures_preserve_identity_and_price(self):
@@ -75,6 +79,19 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.state["_unavailable_count"][GID], 2)
         self.run_round(UNAVAILABLE)
         self.assertEqual(len(self.events), 1)
+
+    def test_failed_delisting_email_is_not_silently_marked_sent(self):
+        self.delisted_delivery_success = False
+        for _ in range(3):
+            self.run_round(UNAVAILABLE)
+        self.assertNotIn(GID, self.state["_delisted"])
+        self.assertEqual(len(self.events), 1)
+        self.delisted_delivery_success = True
+        self.run_round(UNAVAILABLE)
+        self.assertIn(GID, self.state["_delisted"])
+        self.assertEqual(len(self.events), 2)
+        self.run_round(UNAVAILABLE)
+        self.assertEqual(len(self.events), 2)
 
     def test_mass_explicit_unavailable_preserves_state(self):
         old = copy.deepcopy(self.state)
