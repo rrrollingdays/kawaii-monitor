@@ -438,13 +438,16 @@ def _notify_delisted(events):
     title = f"[nice claup] {len(events)}款官网下架待复核"
     body = f'<html><body><h2>日本官网明确商品不展示（连续 {ITEM_FAIL_CONFIRM} 轮）</h2><p>以下为上次记录的颜色/尺码及 SKU 编号，非逐规格卖空通知；请复核日本官网及预约库存，勿修改国内现货。</p><table style="border-collapse:collapse;">{_event_rows(events, "#c0392b")}</table></body></html>'
     desp = "### [nice claup] 日本官网整款下架，待复核\n\n" + _event_desp(events)
-    send_email(subject, body)
+    # 先确认 QQ 邮件通道提交成功；失败则保留待通知，避免静默丢失。
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def notify_events(events):
     if not events:
-        return
+        return True
     delisted = [e for e in events if e["type"] == "DELISTED"]
     soldout = [e for e in events if e["type"] == "SOLD_OUT"]
     restock = [e for e in events if e["type"] == "RESTOCK"]
@@ -457,12 +460,12 @@ def notify_events(events):
         _notify_sale(sale)
     if priceup:
         _notify_priceup(priceup)
-    if delisted:
-        _notify_delisted(delisted)
+    delisted_sent = not delisted or _notify_delisted(delisted)
     if soldout:
         _notify_soldout(soldout)
     if restock:
         _notify_restock(restock)
+    return delisted_sent
 
 # ======================== 状态管理 ========================
 def load_state():
@@ -630,7 +633,12 @@ def main():
     if first_run:
         logger.info(f"基线建立完成: {len(new_goods_state)} 商品已记录，下一轮开始正常监控")
     elif events:
-        notify_events(events)
+        if not notify_events(events):
+            # 仅取消本轮未成功发邮件的下架标记，以便下一健康确认轮重新通知。
+            for e in events:
+                if e["type"] == "DELISTED":
+                    delisted.discard(e["number"])
+            logger.warning("下架复核邮件未发送成功，保留待通知状态")
     else:
         logger.info("本轮无变化")
 
