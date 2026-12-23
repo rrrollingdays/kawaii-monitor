@@ -11,7 +11,7 @@ palcloset.jp / one after another NICE CLAUP 卖空/补货/上新监控脚本
   * 每个商品的详情页是服务端渲染的稳定数据：颜色×尺码×在庫あり/在庫なし
   * 每轮全量体检（约 153 商品 = 157 请求），状态翻转才发通知
 - 防抖动三重保险：
-  * 商品详情页连续 3 次抓取失败才认定下架（中间轮沿用旧状态）
+  * 只有日本官网明确显示商品不展示，且连续 3 轮确认，才发送整款下架复核通知；抓取/解析失败保留旧状态
   * 一轮内详情页失败率 >30% → 本轮作废（数据不可信）
   * 通知只在 OK↔OUT 真实翻转时发，列表抖动不再产生事件
 - 邮件(多收件人) + 微信 + Bark(带图) 三通道通知
@@ -22,7 +22,8 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
+from html import unescape
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
 # 降级渲染——返回 title 正常但无 SKU 区块的页面版本（失败率曾达 62-64%）。
@@ -42,7 +43,10 @@ REQUEST_TIMEOUT = 25
 LIST_PAGE_DELAY = 3      # 列表页翻页间隔
 ITEM_DELAY = 1.2         # 详情页请求间隔（0.4s 会触发网站限流，返回拦截页导致解析为空）
 MAX_ITEM_FAILURE_RATE = 0.30   # 一轮内详情页失败率超 30% → 本轮作废
-ITEM_FAIL_CONFIRM = 3    # 商品连续 3 次抓取失败才认定下架移除
+ITEM_FAIL_CONFIRM = 3    # 连续 3 轮官方明确不展示，发送一次下架复核通知
+ITEM_OK = "OK"
+ITEM_TRANSIENT = "TRANSIENT"
+ITEM_UNAVAILABLE = "UNAVAILABLE"
 
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_USER = os.environ.get("SMTP_USER", "")
@@ -74,6 +78,18 @@ logging.basicConfig(
 logger = logging.getLogger("niceclaup-monitor")
 
 # ======================== 网络请求 ========================
+def explicit_unavailable(html):
+    """PAL 日本商品页的明确不展示提示；不从 JS 模板或空 SKU 推断。"""
+    visible = re.sub(r'<(?:script|style)\b[^>]*>.*?</(?:script|style)>|<!--.*?-->', '', html, flags=re.I | re.S)
+    visible = unescape(re.sub(r'<[^>]+>', '', visible))
+    visible = re.sub(r'\s+', '', visible)
+    return "この商品は売り切れなどの理由により表示しておりません。" in visible
+
+def same_japan_item(requested, final):
+    a, b = urlsplit(requested), urlsplit(final)
+    return (a.scheme == b.scheme == "https" and a.hostname == b.hostname == "www.palcloset.jp"
+            and a.path.startswith("/display/item/") and a.path == b.path)
+
 def fetch_url(url):
     # 优先 curl_cffi：模拟 Chrome 124 的 TLS/JA3 指纹，防范按客户端指纹的反爬（当前虽是改版误判，保留作纵深防御）
     if HAS_CURL_CFFI:
@@ -81,8 +97,12 @@ def fetch_url(url):
                       headers={"Accept-Language": "ja,en;q=0.9",
                                "Accept": "text/html,application/xhtml+xml,*/*"})
         if r.status_code >= 400:
-            # 统一转成 urllib HTTPError：429/503 由 fetch_url_with_retry 退避重试，404 等立即失败
+            # PAL 明确下架页实测返回 404，不能把所有 404 都当成下架。
+            if r.status_code in (404, 410) and same_japan_item(url, str(r.url)) and explicit_unavailable(r.text):
+                return r.text
             raise HTTPError(url, r.status_code, f"HTTP {r.status_code}", None, None)
+        if explicit_unavailable(r.text) and not same_japan_item(url, str(r.url)):
+            raise ValueError("非原商品详情页，不采用下架提示")
         return r.text
     # 兜底：本机无 curl_cffi 时走 urllib
     req = Request(url, headers={
@@ -90,8 +110,18 @@ def fetch_url(url):
         "Accept-Language": "ja,en;q=0.9",
         "Accept": "text/html,*/*"
     })
-    with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    try:
+        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            if explicit_unavailable(body) and not same_japan_item(url, resp.geturl()):
+                raise ValueError("非原商品详情页，不采用下架提示")
+            return body
+    except HTTPError as e:
+        if e.code in (404, 410) and same_japan_item(url, e.geturl()):
+            body = e.read().decode("utf-8", errors="replace")
+            if explicit_unavailable(body):
+                return body
+        raise
 
 def fetch_url_with_retry(url, retries=3, base_delay=2):
     for attempt in range(1, retries + 1):
@@ -168,7 +198,7 @@ def parse_item_page(html):
     # 所以 class 必须宽松匹配"包含 clearfix f_wrap"而不是前缀匹配。
     dls = [(m.start(), m.group(0)) for m in re.finditer(r'<dl class="[^"]*clearfix f_wrap[^"]*"[^>]*>.*?</dl>', html, re.S)]
     if not dls:
-        return {}
+        return {}, 0
     skus = {}
     cur_color = ""
     ci = 0
@@ -196,27 +226,29 @@ def parse_item_page(html):
     return skus, goods_price
 
 def fetch_item_state(gid):
-    """抓单商品详情页并解析。返回 (skus, goods_price, ok)
-    注：Palcloset CDN 会偶发返回无 SKU 区块的页面版本（title 正常、体积正常），
-    遇到空解析先等 5s 重抓一次，两次都空才算失败。"""
+    """返回 (skus, goods_price, ITEM_OK/ITEM_TRANSIENT/ITEM_UNAVAILABLE)。"""
     html = ""
     for attempt in range(2):
         try:
             html = fetch_url_with_retry(f"{BASE_URL}/display/item/{gid}/")
         except HTTPError as e:
             logger.warning(f"详情页 HTTP {e.code}: {gid}")
-            return None, 0, False
+            return None, 0, ITEM_TRANSIENT
         except Exception as e:
             logger.warning(f"详情页抓取失败: {gid} {e}")
-            return None, 0, False
+            return None, 0, ITEM_TRANSIENT
+        # 明确日本官方页面提示才算下架，普通空块仍重试。
         skus, goods_price = parse_item_page(html)
         if skus:
-            return skus, goods_price, True
+            return skus, goods_price, ITEM_OK
+        if explicit_unavailable(html):
+            logger.info(f"日本官网明确不展示: {gid}")
+            return None, 0, ITEM_UNAVAILABLE
         if attempt == 0:
-            time.sleep(5)   # 疑似 CDN 抖动页，稍后重抓
+            time.sleep(5)
     t = re.search(r'<title>([^<]{0,50})', html)
     logger.warning(f"详情页解析为空: {gid} | len={len(html)} | title={t.group(1).strip() if t else '无title'}")
-    return None, 0, False
+    return None, 0, ITEM_TRANSIENT
 
 # ======================== 通知 ========================
 def send_email(subject, body_html):
@@ -401,9 +433,19 @@ def _notify_new(events):
     send_wechat(title, desp)
     send_bark(title, desp)
 
+def _notify_delisted(events):
+    subject = f"⚠️ [nice claup] {len(events)} 款日本官网整款下架（待复核）"
+    title = f"[nice claup] {len(events)}款官网下架待复核"
+    body = f'<html><body><h2>日本官网明确商品不展示（连续 {ITEM_FAIL_CONFIRM} 轮）</h2><p>以下为上次记录的颜色/尺码及 SKU 编号，非逐规格卖空通知；请复核日本官网及预约库存，勿修改国内现货。</p><table style="border-collapse:collapse;">{_event_rows(events, "#c0392b")}</table></body></html>'
+    desp = "### [nice claup] 日本官网整款下架，待复核\n\n" + _event_desp(events)
+    send_email(subject, body)
+    send_wechat(title, desp)
+    send_bark(title, desp)
+
 def notify_events(events):
     if not events:
         return
+    delisted = [e for e in events if e["type"] == "DELISTED"]
     soldout = [e for e in events if e["type"] == "SOLD_OUT"]
     restock = [e for e in events if e["type"] == "RESTOCK"]
     new = [e for e in events if e["type"] == "NEW"]
@@ -415,6 +457,8 @@ def notify_events(events):
         _notify_sale(sale)
     if priceup:
         _notify_priceup(priceup)
+    if delisted:
+        _notify_delisted(delisted)
     if soldout:
         _notify_soldout(soldout)
     if restock:
@@ -459,44 +503,63 @@ def main():
     prev = load_state()
     prev_goods = prev.get("_goods", {})           # {gid: {"name","image","url","skus":{}}}
     seen_goods = set(prev.get("_seen_goods", list(prev_goods.keys())))
-    fail_count = prev.get("_fail_count", {})
+    # 老版 _fail_count 混合了各种失败，不能继承为明确下架证据。
+    unavailable_count = dict(prev.get("_unavailable_count", {}))
+    delisted = set(prev.get("_delisted", []))
 
     # 目标集合 = 当轮列表 ∪ 历史见过（新商品自动纳入；列表抖动不再影响覆盖）
     targets = sorted(set(list_goods.keys()) | seen_goods)
-    first_run = len(prev_goods) == 0
+    first_run = not (prev_goods or seen_goods)
     logger.info(f"{'首次运行' if first_run else 'niceclaup 启动'}: 本轮体检 {len(targets)} 个商品 (列表发现 {len(list_goods)})")
 
     events = []
     new_goods_state = {}
-    new_prices = {}
+    new_prices = dict(prev.get("_prices", {}))
     failed = 0
+    newly_unavailable = 0
     consec_fail = 0   # 连续失败计数（限流退避用）
 
     for gid in targets:
         info = list_goods.get(gid) or prev_goods.get(gid, {})
-        skus, goods_price, ok = fetch_item_state(gid)
-        if not ok:
-            # 失败处理：连续失败达阈值 → 静默下架；否则沿用旧状态
-            fail_count[gid] = fail_count.get(gid, 0) + 1
-            failed += 1
-            consec_fail += 1
-            if consec_fail >= 3:
-                # 连续失败疑似被限流（拦截页/超时），冷却后继续，避免整轮报废
-                logger.warning(f"连续 {consec_fail} 个详情页失败，疑似限流，冷却 45s 后继续")
-                time.sleep(45)
+        skus, goods_price, status = fetch_item_state(gid)
+        if status != ITEM_OK:
+            if gid in prev_goods:
+                # 无论哪种失败都保留最后健康 SKU、名称和价格，不删除监控身份。
+                new_goods_state[gid] = prev_goods[gid]
+            if status == ITEM_UNAVAILABLE:
                 consec_fail = 0
-            if fail_count[gid] >= ITEM_FAIL_CONFIRM:
-                logger.warning(f"商品连续 {fail_count[gid]} 次抓取失败，从监控移除: {gid}")
-                fail_count.pop(gid, None)
-                seen_goods.discard(gid)
+                if gid not in delisted:
+                    newly_unavailable += 1
+                unavailable_count[gid] = min(ITEM_FAIL_CONFIRM, unavailable_count.get(gid, 0) + 1)
+                if (unavailable_count[gid] >= ITEM_FAIL_CONFIRM
+                        and gid in prev_goods and gid not in delisted):
+                    old = prev_goods[gid]
+                    labels = [
+                        f"{v.get('variant', '')} / {v.get('size', '')} (SKU {scd})"
+                        for scd, v in old.get("skus", {}).items()
+                    ]
+                    events.append({"type": "DELISTED", "product_name": old.get("name", ""),
+                                   "sku": "；".join(labels) or "无历史规格", "number": gid,
+                                   "url": f"{BASE_URL}/display/item/{gid}/?b={BRAND}",
+                                   "image": old.get("image", ""), "time": datetime.now().isoformat()})
+                    delisted.add(gid)
+                    logger.warning(f"日本官网连续明确不展示，整款下架待复核: {gid}")
             else:
-                if gid in prev_goods:
-                    new_goods_state[gid] = prev_goods[gid]  # 沿用旧状态，不产生事件
+                # 超时、403/429/503、没有明确提示的404以及解析为空都不能累计下架证据。
+                unavailable_count.pop(gid, None)
+                failed += 1
+                consec_fail += 1
+                if consec_fail >= 3:
+                    logger.warning(f"连续 {consec_fail} 个详情页失败，疑似限流，冷却 45s 后继续")
+                    time.sleep(45)
+                    consec_fail = 0
             time.sleep(ITEM_DELAY)
             continue
 
         consec_fail = 0
-        fail_count.pop(gid, None)
+        unavailable_count.pop(gid, None)
+        was_delisted = gid in delisted
+        delisted.discard(gid)
         new_prices[gid] = goods_price
         name = info.get("name", "")
         image = info.get("image", "")
@@ -504,7 +567,7 @@ def main():
 
         if first_run:
             new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": skus}
-        elif gid not in prev_goods:
+        elif gid not in prev_goods and gid not in seen_goods:
             # ===== 新商品 =====
             first_sku = next(iter(skus.values()), {})
             sku_label = f"{first_sku.get('variant','')} / {first_sku.get('size','')}".strip(" /")
@@ -512,6 +575,9 @@ def main():
                            "number": gid, "url": url, "image": image,
                            "time": datetime.now().isoformat()})
             logger.info(f"🆕 上新: {name} ({len(skus)} SKU)")
+            new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": skus}
+        elif gid not in prev_goods:
+            # 旧版本可能已删除基线，但历史见过的身份不再作为新品通知。
             new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": skus}
         else:
             # ===== 老商品：SKU 状态对比 =====
@@ -524,7 +590,7 @@ def main():
                                    "number": gid, "url": url, "image": image,
                                    "time": datetime.now().isoformat()})
                     logger.info(f"🆕 新SKU: {name} - {label}")
-                elif old.get("state") == "OUT" and s["state"] == "OK":
+                elif (old.get("state") == "OUT" or was_delisted) and s["state"] == "OK":
                     events.append({"type": "RESTOCK", "product_name": name, "sku": label,
                                    "number": gid, "url": url, "image": image,
                                    "time": datetime.now().isoformat()})
@@ -554,8 +620,9 @@ def main():
         time.sleep(ITEM_DELAY)
 
     # 失败率防线：详情页大面积失败 → 数据不可信 → 本轮作废
-    if targets and failed / len(targets) > MAX_ITEM_FAILURE_RATE:
-        logger.warning(f"详情页失败率 {failed}/{len(targets)} 超阈值，本轮作废，保留旧状态")
+    # 大量商品同时首次报告不展示也可能是站点异常，和网络失败一样保守回滚。
+    if targets and (failed + newly_unavailable) / len(targets) > MAX_ITEM_FAILURE_RATE:
+        logger.warning(f"详情页异常率 {(failed + newly_unavailable)}/{len(targets)} 超阈值，本轮作废，保留旧状态")
         return
 
     logger.info(f"本轮完成: {len(targets)} 商品体检, {failed} 失败, {len(events)} 个变化")
@@ -571,7 +638,8 @@ def main():
     save_state({
         "_goods": new_goods_state,
         "_seen_goods": sorted(seen_goods),
-        "_fail_count": fail_count,
+        "_unavailable_count": unavailable_count,
+        "_delisted": sorted(delisted),
         "_prices": new_prices,
     })
     logger.info(f"状态已保存（{len(seen_goods)} 个商品）")
