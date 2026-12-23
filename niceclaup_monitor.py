@@ -214,9 +214,12 @@ def parse_item_page(html):
         if not sku_m:
             # 无有效 SKU 编号 = JS 模板块（display:none 的克隆源），跳过
             continue
-        state = "OUT" if "在庫なし" in dt_text else "OK"
         size = dt_text.split("/")[0].strip() if "/" in dt_text else ""
-        # 预约（予約）状态也算 OK（可以下单）；仅"在庫なし"才算卖空
+        stock_hint = unescape(re.sub(r"<[^>]+>", "", dt_text.split("/", 1)[-1]))
+        # 用户库存规则：仅当前规格的店舗お取寄せ按缺货；其他线上可订/预售逻辑不变。
+        # 即使该规格有购物车也按 OUT；不要依据全页调货说明或其他颜色判断。
+        store_order = re.sub(r"\s+", "", stock_hint).startswith(("店舗お取寄せ", "店舗お取り寄せ"))
+        state = "OUT" if "在庫なし" in dt_text or store_order else "OK"
         skus[sku_m.group(1)] = {"variant": cur_color, "size": size, "state": state}
     # 商品级价格（税抜，服务端渲染的隐藏字段，打折时同步变化）
     goods_price = 0
