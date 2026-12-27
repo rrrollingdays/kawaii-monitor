@@ -5262,8 +5262,8 @@
     "11620200702": {
      "variant": "サックスブルー",
      "size": "M",
-     "state": "OUT",
-     "stock_hint": "在庫なし レディースM 相当",
+     "state": "OK",
+     "stock_hint": "残り1点 レディースM 相当",
      "price": 6050,
      "shipping": "",
      "opens_at_jst": ""
@@ -9053,13 +9053,22 @@
   "BLC1062412A0001": {
    "name": "【3カラー今すぐお届け♡】Merry Quilted Shoulder Bag",
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0001/?b=bellecharme",
-   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083694_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083696_1.jpg",
    "skus": {
     "30160392": {
      "variant": "アイボリー",
      "size": "F",
      "state": "OK",
-     "stock_hint": "在庫あり",
+     "stock_hint": "残り1点",
+     "price": 9350,
+     "shipping": "",
+     "opens_at_jst": ""
+    },
+    "30160395": {
+     "variant": "ブラック",
+     "size": "F",
+     "state": "OK",
+     "stock_hint": "残り1点",
      "price": 9350,
      "shipping": "",
      "opens_at_jst": ""
@@ -9080,15 +9089,6 @@
      "stock_hint": "在庫あり 3月下旬頃出荷予定",
      "price": 9350,
      "shipping": "3月下旬頃出荷予定",
-     "opens_at_jst": ""
-    },
-    "30160395": {
-     "variant": "ブラック",
-     "size": "F",
-     "state": "OUT",
-     "stock_hint": "在庫なし",
-     "price": 9350,
-     "shipping": "",
      "opens_at_jst": ""
     }
    }
@@ -13449,7 +13449,7 @@
   },
   "BLC1062412A0001": {
    "name": "【3カラー今すぐお届け♡】Merry Quilted Shoulder Bag",
-   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083694_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083696_1.jpg",
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0001/?b=bellecharme"
   },
   "BLC1062409A0002": {
@@ -13679,7 +13679,7 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-27T11:55:34.947077+00:00",
+  "observed_at": "2026-12-27T12:37:00.223765+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
