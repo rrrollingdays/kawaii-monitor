@@ -10,7 +10,7 @@ palcloset.jp / OLIVE des OLIVE 卖空/补货/上新监控脚本 v2
   * 每个商品的详情页是服务端渲染的稳定数据：颜色×尺码×在庫あり/在庫なし
   * 每轮全量体检（约 153 商品 = 157 请求），状态翻转才发通知
 - 防抖动三重保险：
-  * 商品详情页连续 3 次抓取失败才认定下架（中间轮沿用旧状态）
+  * 只有连续三轮日本官网明确不展示才认定待复核下架，普通失败保留旧状态
   * 一轮内详情页失败率 >30% → 本轮作废（数据不可信）
   * 通知只在 OK↔OUT 真实翻转时发，列表抖动不再产生事件
 - 邮件(多收件人) + 微信 + Bark(带图) 三通道通知
@@ -22,7 +22,8 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
+from delist_guard import reconcile as reconcile_delists, confirmed_keys
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
 # 降级渲染——返回 title 正常但无 SKU 区块的页面版本（失败率曾达 62-64%）。
@@ -42,7 +43,7 @@ REQUEST_TIMEOUT = 25
 LIST_PAGE_DELAY = 3      # 列表页翻页间隔
 ITEM_DELAY = 1.2         # 详情页请求间隔（0.4s 会触发网站限流，返回拦截页导致解析为空）
 MAX_ITEM_FAILURE_RATE = 0.30   # 一轮内详情页失败率超 30% → 本轮作废
-ITEM_FAIL_CONFIRM = 3    # 商品连续 3 次抓取失败才认定下架移除
+DELIST_PROBE_LIMIT = 12  # 每轮追加最多12个历史可能可购的缺失货号
 
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_USER = os.environ.get("SMTP_USER", "")
@@ -74,6 +75,18 @@ logging.basicConfig(
 logger = logging.getLogger("olive-monitor")
 
 # ======================== 网络请求 ========================
+def explicit_unavailable(html):
+    """PAL 日本商品页的明确不展示提示；不从 JS 模板或空 SKU 推断。"""
+    visible = re.sub(r'<(?:script|style)\b[^>]*>.*?</(?:script|style)>|<!--.*?-->', '', html, flags=re.I | re.S)
+    visible = unescape(re.sub(r'<[^>]+>', '', visible))
+    visible = re.sub(r'\s+', '', visible)
+    return "この商品は売り切れなどの理由により表示しておりません。" in visible
+
+def same_japan_item(requested, final):
+    a, b = urlsplit(requested), urlsplit(final)
+    return (a.scheme == b.scheme == "https" and a.hostname == b.hostname == "www.palcloset.jp"
+            and a.path.startswith("/display/item/") and a.path == b.path)
+
 def fetch_url(url):
     # 优先 curl_cffi：模拟 Chrome 124 的 TLS/JA3 指纹，防范按客户端指纹的反爬（当前虽是改版误判，保留作纵深防御）
     if HAS_CURL_CFFI:
@@ -81,8 +94,12 @@ def fetch_url(url):
                       headers={"Accept-Language": "ja,en;q=0.9",
                                "Accept": "text/html,application/xhtml+xml,*/*"})
         if r.status_code >= 400:
-            # 统一转成 urllib HTTPError：429/503 由 fetch_url_with_retry 退避重试，404 等立即失败
+            # PAL 明确下架页实测返回 404，不能把所有 404 都当成下架。
+            if r.status_code in (404, 410) and same_japan_item(url, str(r.url)) and explicit_unavailable(r.text):
+                return r.text
             raise HTTPError(url, r.status_code, f"HTTP {r.status_code}", None, None)
+        if explicit_unavailable(r.text) and not same_japan_item(url, str(r.url)):
+            raise ValueError("非原商品详情页，不采用下架提示")
         return r.text
     # 兜底：本机无 curl_cffi 时走 urllib
     req = Request(url, headers={
@@ -90,8 +107,18 @@ def fetch_url(url):
         "Accept-Language": "ja,en;q=0.9",
         "Accept": "text/html,*/*"
     })
-    with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    try:
+        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+            if explicit_unavailable(body) and not same_japan_item(url, resp.geturl()):
+                raise ValueError("非原商品详情页，不采用下架提示")
+            return body
+    except HTTPError as e:
+        if e.code in (404, 410) and same_japan_item(url, e.geturl()):
+            body = e.read().decode("utf-8", errors="replace")
+            if explicit_unavailable(body):
+                return body
+        raise
 
 def fetch_url_with_retry(url, retries=3, base_delay=2):
     for attempt in range(1, retries + 1):
@@ -214,6 +241,8 @@ def fetch_item_state(gid):
         except Exception as e:
             logger.warning(f"详情页抓取失败: {gid} {e}")
             return None, 0, False
+        if explicit_unavailable(html):
+            return None, 0, "DELISTED"
         skus, goods_price = parse_item_page(html)
         if skus:
             return skus, goods_price, True
@@ -464,44 +493,55 @@ def main():
     prev = load_state()
     prev_goods = prev.get("_goods", {})           # {gid: {"name","image","url","skus":{}}}
     seen_goods = set(prev.get("_seen_goods", list(prev_goods.keys())))
-    fail_count = prev.get("_fail_count", {})
-
-    # 目标集合 = 当轮列表 ∪ 历史见过（新商品自动纳入；列表抖动不再影响覆盖）
-    targets = sorted(set(list_goods.keys()) | seen_goods)
+    # Legacy _fail_count mixed network/parse errors; never migrate as evidence.
+    tombstones = confirmed_keys(prev)
+    prior_records = prev.get("_delist", {}).get("records", {})
+    def historical_candidate(gid, old):
+        historical_skus = old.get("skus", {})
+        if not any(v.get("state") == "OK" for v in historical_skus.values()):
+            return None
+        labels = [f"{v.get('variant','')} / {v.get('size','')} [SKU {sid}]".strip(" /")
+                  for sid, v in historical_skus.items()]
+        return {"code": gid, "name": old.get("name", gid),
+                "url": f"{BASE_URL}/display/item/{gid}/", "skus": labels}
+    candidates = {gid: candidate for gid, old in prev_goods.items()
+                  if (candidate := historical_candidate(gid, old))}
+    missing = [gid for gid in candidates if gid not in list_goods
+               and (gid not in tombstones or prior_records.get(gid, {}).get("pending"))]
+    missing.sort(key=lambda gid: (0 if prior_records.get(gid, {}).get("pending")
+                                  else 1 if prior_records.get(gid, {}).get("streak") else 2,
+                                  prior_records.get(gid, {}).get("last_round", 0), gid))
+    # Current catalog still fully monitored; bounded additional historical candidates.
+    targets = sorted(set(list_goods.keys()) | set(missing[:DELIST_PROBE_LIMIT]))
     first_run = len(prev_goods) == 0
     logger.info(f"{'首次运行' if first_run else 'olive v2 启动'}: 本轮体检 {len(targets)} 个商品 (列表发现 {len(list_goods)})")
 
     events = []
-    new_goods_state = {}
-    new_prices = {}
+    new_goods_state = dict(prev_goods)
+    new_prices = dict(prev.get("_prices", {}))
+    observed = {}
+    transient = 0
     failed = 0
     consec_fail = 0   # 连续失败计数（限流退避用）
 
     for gid in targets:
         info = list_goods.get(gid) or prev_goods.get(gid, {})
         skus, goods_price, ok = fetch_item_state(gid)
-        if not ok:
-            # 失败处理：连续失败达阈值 → 静默下架；否则沿用旧状态
-            fail_count[gid] = fail_count.get(gid, 0) + 1
+        if ok is not True:
+            observed[gid] = "DELISTED" if ok == "DELISTED" else "UNKNOWN"
             failed += 1
-            consec_fail += 1
-            if consec_fail >= 3:
-                # 连续失败疑似被限流（拦截页/超时），冷却后继续，避免整轮报废
-                logger.warning(f"连续 {consec_fail} 个详情页失败，疑似限流，冷却 45s 后继续")
-                time.sleep(45)
-                consec_fail = 0
-            if fail_count[gid] >= ITEM_FAIL_CONFIRM:
-                logger.warning(f"商品连续 {fail_count[gid]} 次抓取失败，从监控移除: {gid}")
-                fail_count.pop(gid, None)
-                seen_goods.discard(gid)
-            else:
-                if gid in prev_goods:
-                    new_goods_state[gid] = prev_goods[gid]  # 沿用旧状态，不产生事件
+            if ok != "DELISTED":
+                transient += 1
+                consec_fail += 1
+                if consec_fail >= 3:
+                    logger.warning("连续详情读取失败，冷却45秒；不作为下架证据")
+                    time.sleep(45)
+                    consec_fail = 0
             time.sleep(ITEM_DELAY)
             continue
 
         consec_fail = 0
-        fail_count.pop(gid, None)
+        observed[gid] = "LIVE"
         new_prices[gid] = goods_price
         name = info.get("name", "")
         image = info.get("image", "")
@@ -524,6 +564,8 @@ def main():
             for scd, s in skus.items():
                 label = f"{s['variant']} / {s['size']}".strip(" /")
                 old = prev_skus.get(scd)
+                if old is not None and gid in tombstones:
+                    old = dict(old, state="OUT")
                 if old is None:
                     events.append({"type": "NEW", "product_name": name, "sku": label,
                                    "number": gid, "url": url, "image": image,
@@ -561,7 +603,7 @@ def main():
         time.sleep(ITEM_DELAY)
 
     # 失败率防线：详情页大面积失败 → 数据不可信 → 本轮作废
-    if targets and failed / len(targets) > MAX_ITEM_FAILURE_RATE:
+    if targets and transient / len(targets) > MAX_ITEM_FAILURE_RATE:
         logger.warning(f"详情页失败率 {failed}/{len(targets)} 超阈值，本轮作废，保留旧状态")
         return
 
@@ -575,12 +617,19 @@ def main():
         logger.info("本轮无变化")
 
     seen_goods |= set(new_goods_state.keys())
-    save_state({
-        "_goods": new_goods_state,
-        "_seen_goods": sorted(seen_goods),
-        "_fail_count": fail_count,
-        "_prices": new_prices,
-    })
+    final_state = {**prev, "_goods": new_goods_state, "_seen_goods": sorted(seen_goods),
+                   "_prices": new_prices}
+    final_state.pop("_fail_count", None)
+    live_keys = {gid for gid, status in observed.items() if status == "LIVE"}
+    # Candidate probe only reuses this round's exact detail evidence. Missing
+    # catalog rows without a bounded actual probe must not count.
+    absent = {gid: candidate for gid, candidate in candidates.items()
+              if gid in observed and gid not in live_keys}
+    reconcile_delists(prev, final_state, live_keys=live_keys, candidates=absent,
+                      probe=lambda candidate: observed.get(candidate["code"], "UNKNOWN"),
+                      send_email=send_email, brand="olive", logger=logger,
+                      max_probes=DELIST_PROBE_LIMIT)
+    save_state(final_state)
     logger.info(f"状态已保存（{len(seen_goods)} 个商品）")
 
     destination = os.environ.get("OLIVE_STOCK_UPDATES_CSV")
