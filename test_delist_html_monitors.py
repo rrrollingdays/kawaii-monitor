@@ -143,6 +143,22 @@ class HtmlDelistTests(unittest.TestCase):
         self.assertIn("bb201", out["mail"][0][1])
         self.assertIn("历史商品页ID", out["mail"][0][1])
 
+    def test_grl_delivered_recent_tombstones_do_not_starve_legacy(self):
+        def it(style):
+            return {"name": style, "price": 1000, "soldout": 0,
+                    "image": "https://cdn.grail.bz/images/goods/l/" + style + "/" + style + "_v12.jpg"}
+        recent = [f"rr{i:03}" for i in range(12)]
+        state = {style + "1119": it(style) for style in recent + ["aa101", "aa102", "cc001"]}
+        state["_grl_delist_recent"] = recent
+        state["_grl_delist_catalog"] = ["cc001"]
+        state["_delist"] = {"round": 4, "records": {
+            key: {"confirmed": True, "pending": False, "streak": 3}
+            for key in recent + ["aa101"]}}
+        out = self.main_harness(grl, state, "discover_products", lambda: {"cc0011119": it("cc001")})
+        with patch.object(grl, "CATALOG_COMPLETE", True):
+            grl.main()
+        self.assertEqual([p["code"] for p in out["probe"]], ["aa102"])
+
     def test_grl_catalog_count_requires_complete(self):
         pages = {1: "Total:3件(PAGE1/2)", 2: "Total:3件(PAGE2/2)"}
         batches = {1: [{"code": "a"}, {"code": "b"}], 2: [{"code": "c"}]}

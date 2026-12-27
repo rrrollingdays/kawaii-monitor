@@ -437,7 +437,9 @@ def main():
         cursor = prev.get("_grl_delist_legacy_cursor", "")
         ongoing = [key for key in legacy if rows.get(key, {}).get("streak") or
                    rows.get(key, {}).get("pending")]
-        if legacy and len(candidates) < 12:
+        recent_pending = sum(not rows.get(key, {}).get("confirmed") or
+                             rows.get(key, {}).get("pending") for key in candidates)
+        if legacy and recent_pending < 12:
             key = ongoing[0] if ongoing else next((key for key in legacy if key > cursor), legacy[0])
             candidates[key] = all_candidates[key]
             final_state["_grl_delist_legacy_cursor"] = key
