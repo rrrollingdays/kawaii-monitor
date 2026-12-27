@@ -6120,6 +6120,15 @@
    "url": "https://www.palcloset.jp/display/item/1162050190/?b=bellecharme",
    "image": "https://contents.palcloset.jp/static/images/item/360/744347_3062500_1.jpg",
    "skus": {
+    "11620501903": {
+     "variant": "チャコールグレー",
+     "size": "FREE",
+     "state": "OK",
+     "stock_hint": "残り1点 レディースS, M 相当",
+     "price": 4950,
+     "shipping": "",
+     "opens_at_jst": ""
+    },
     "11620501901": {
      "variant": "アイボリー",
      "size": "FREE",
@@ -6131,15 +6140,6 @@
     },
     "11620501904": {
      "variant": "ブラック",
-     "size": "FREE",
-     "state": "OUT",
-     "stock_hint": "在庫なし レディースS, M 相当",
-     "price": 4950,
-     "shipping": "",
-     "opens_at_jst": ""
-    },
-    "11620501903": {
-     "variant": "チャコールグレー",
      "size": "FREE",
      "state": "OUT",
      "stock_hint": "在庫なし レディースS, M 相当",
@@ -7325,7 +7325,7 @@
      "variant": "ブラック系その他",
      "size": "S",
      "state": "OK",
-     "stock_hint": "残りわずか シューズ22.5cm 相当",
+     "stock_hint": "在庫あり シューズ22.5cm 相当",
      "price": 10010,
      "shipping": "",
      "opens_at_jst": ""
@@ -8616,8 +8616,8 @@
     "30160763": {
      "variant": "ブラック",
      "size": "F",
-     "state": "OUT",
-     "stock_hint": "在庫なし",
+     "state": "OK",
+     "stock_hint": "残り1点",
      "price": 9350,
      "shipping": "",
      "opens_at_jst": ""
@@ -10861,8 +10861,8 @@
     "30162678": {
      "variant": "アイボリー",
      "size": "S",
-     "state": "OK",
-     "stock_hint": "残りわずか 12月下旬頃出荷予定 シューズ22.5cm 相当",
+     "state": "OUT",
+     "stock_hint": "在庫なし 12月下旬頃出荷予定 シューズ22.5cm 相当",
      "price": 16500,
      "shipping": "12月下旬頃出荷予定",
      "opens_at_jst": ""
@@ -11296,8 +11296,8 @@
     "30163901": {
      "variant": "シルバー",
      "size": "F",
-     "state": "OK",
-     "stock_hint": "在庫あり 12月下旬頃出荷予定",
+     "state": "OUT",
+     "stock_hint": "在庫なし 12月下旬頃出荷予定",
      "price": 7590,
      "shipping": "12月下旬頃出荷予定",
      "opens_at_jst": ""
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-27T14:30:19.523621+00:00",
+  "observed_at": "2026-12-27T15:11:47.255114+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 0,
+  "event_count": 4,
   "pending_count": 0
  }
 }
