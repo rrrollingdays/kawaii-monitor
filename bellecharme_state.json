@@ -3422,7 +3422,7 @@
   "1161090130": {
    "name": "【今すぐお届け/2サイズ展開】Ribbon Neck Long Onepiece",
    "url": "https://www.palcloset.jp/display/item/1161090130/?b=bellecharme",
-   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2950238_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2949588_1.jpg",
    "skus": {
     "11610901303": {
      "variant": "チェック",
@@ -12609,7 +12609,7 @@
   },
   "1161090130": {
    "name": "【今すぐお届け/2サイズ展開】Ribbon Neck Long Onepiece",
-   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2950238_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2949588_1.jpg",
    "url": "https://www.palcloset.jp/display/item/1161090130/?b=bellecharme"
   },
   "1161090120": {
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-27T13:51:58.709453+00:00",
+  "observed_at": "2026-12-27T14:30:19.523621+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 4,
+  "event_count": 0,
   "pending_count": 0
  }
 }
