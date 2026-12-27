@@ -1,0 +1,55 @@
+name: Belle Charme Monitor
+
+on:
+  schedule:
+    - cron: '4,19,34,49 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'bellecharme_monitor.py'
+      - 'test_bellecharme_monitor.py'
+      - '.github/workflows/bellecharme-monitor.yml'
+
+concurrency:
+  group: bellecharme-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install curl-cffi
+        run: pip install curl-cffi
+      - name: Run Belle Charme regression tests
+        run: python -m unittest test_bellecharme_monitor
+      - name: Run Belle Charme monitor
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          STATE_FILE: bellecharme_state.json
+        run: python bellecharme_monitor.py
+      - name: Save Belle Charme state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add bellecharme_state.json
+          git diff --staged --quiet && exit 0
+          git commit -m "update bellecharme state"
+          for i in 1 2 3 4 5; do
+            git pull --rebase origin main && git push origin main && exit 0
+            echo "Retry $i after conflict..."
+            sleep 5
+          done
+          echo "Failed to push after retries"
+          exit 1
