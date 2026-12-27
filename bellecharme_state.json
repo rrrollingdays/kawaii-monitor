@@ -9693,7 +9693,7 @@
      "variant": "ピンク",
      "size": "F",
      "state": "OK",
-     "stock_hint": "残り1点 レディースS, M 相当",
+     "stock_hint": "残りわずか レディースS, M 相当",
      "price": 13200,
      "shipping": "",
      "opens_at_jst": ""
@@ -13679,7 +13679,7 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-27T20:34:50.875108+00:00",
+  "observed_at": "2026-12-27T21:06:24.137232+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
