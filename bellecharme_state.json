@@ -5988,7 +5988,7 @@
      "variant": "ブラック",
      "size": "FREE",
      "state": "OK",
-     "stock_hint": "残り1点 レディースS, M 相当",
+     "stock_hint": "残りわずか レディースS, M 相当",
      "price": 3300,
      "shipping": "",
      "opens_at_jst": ""
@@ -9693,7 +9693,7 @@
      "variant": "ピンク",
      "size": "F",
      "state": "OK",
-     "stock_hint": "残りわずか レディースS, M 相当",
+     "stock_hint": "残り1点 レディースS, M 相当",
      "price": 13200,
      "shipping": "",
      "opens_at_jst": ""
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-27T19:21:50.375841+00:00",
+  "observed_at": "2026-12-27T20:00:09.601270+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 1,
+  "event_count": 0,
   "pending_count": 0
  }
 }
