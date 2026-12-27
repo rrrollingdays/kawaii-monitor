@@ -9053,7 +9053,7 @@
   "BLC1062412A0001": {
    "name": "【3カラー今すぐお届け♡】Merry Quilted Shoulder Bag",
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0001/?b=bellecharme",
-   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083696_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083694_1.jpg",
    "skus": {
     "30160392": {
      "variant": "アイボリー",
@@ -13449,7 +13449,7 @@
   },
   "BLC1062412A0001": {
    "name": "【3カラー今すぐお届け♡】Merry Quilted Shoulder Bag",
-   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083696_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083694_1.jpg",
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0001/?b=bellecharme"
   },
   "BLC1062409A0002": {
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-27T12:37:00.223765+00:00",
+  "observed_at": "2026-12-27T13:15:35.128134+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 2,
+  "event_count": 0,
   "pending_count": 0
  }
 }
