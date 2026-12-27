@@ -9128,8 +9128,8 @@
     "30160397": {
      "variant": "ピンク",
      "size": "F",
-     "state": "OK",
-     "stock_hint": "残り1点",
+     "state": "OUT",
+     "stock_hint": "在庫なし",
      "price": 10450,
      "shipping": "",
      "opens_at_jst": ""
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-27T10:40:18.762738+00:00",
+  "observed_at": "2026-12-27T11:15:39.108303+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 2,
+  "event_count": 1,
   "pending_count": 0
  }
 }
