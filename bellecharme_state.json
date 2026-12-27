@@ -9064,15 +9064,6 @@
      "shipping": "",
      "opens_at_jst": ""
     },
-    "30160395": {
-     "variant": "ブラック",
-     "size": "F",
-     "state": "OK",
-     "stock_hint": "残り1点",
-     "price": 9350,
-     "shipping": "",
-     "opens_at_jst": ""
-    },
     "30160394": {
      "variant": "ブラウン",
      "size": "F",
@@ -9089,6 +9080,15 @@
      "stock_hint": "在庫あり 3月下旬頃出荷予定",
      "price": 9350,
      "shipping": "3月下旬頃出荷予定",
+     "opens_at_jst": ""
+    },
+    "30160395": {
+     "variant": "ブラック",
+     "size": "F",
+     "state": "OUT",
+     "stock_hint": "在庫なし",
+     "price": 9350,
+     "shipping": "",
      "opens_at_jst": ""
     }
    }
@@ -10843,8 +10843,8 @@
     "30162682": {
      "variant": "ブラック",
      "size": "M",
-     "state": "OK",
-     "stock_hint": "在庫あり シューズ23.5cm 相当",
+     "state": "OUT",
+     "stock_hint": "在庫なし シューズ23.5cm 相当",
      "price": 16500,
      "shipping": "",
      "opens_at_jst": ""
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-27T02:31:26.783016+00:00",
+  "observed_at": "2026-12-27T05:32:31.377140+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 0,
+  "event_count": 2,
   "pending_count": 0
  }
 }
