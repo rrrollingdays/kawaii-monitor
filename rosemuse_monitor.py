@@ -16,7 +16,8 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
+from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from html import escape
 
 SHOP = "https://bunnyapartment.com"
@@ -291,23 +292,116 @@ def fetch_json(url, retries=4, base_delay=5):
                 continue
             raise
 
+def fetch_catalog_page(page):
+    """WooCommerce exposes its exact total and page count in response headers."""
+    url = PRODUCTS_API.format(page=page)
+    for attempt in range(3):
+        try:
+            req = Request(url, headers=BASE_HEADERS)
+            with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+                if urlsplit(resp.geturl()).netloc != urlsplit(SHOP).netloc:
+                    raise ValueError("WooCommerce catalog redirected to another host")
+                return (json.loads(resp.read().decode("utf-8")),
+                        int(resp.headers["X-WP-Total"]), int(resp.headers["X-WP-TotalPages"]))
+        except (OSError, ValueError, TypeError, KeyError):
+            if attempt == 2:
+                raise
+            time.sleep(3 * (attempt + 1))
+
+
 def discover_products():
-    """翻页拉取 Rosé Muse 全部商品 JSON（每页 100 个）"""
-    products = []
-    page = 1
-    while True:
-        data = fetch_json(PRODUCTS_API.format(page=page))
-        if not isinstance(data, list):
-            raise RuntimeError(f"接口返回异常（第 {page} 页）: {str(data)[:200]}")
-        batch = data
+    """Reject incomplete, repeated or changing WooCommerce pagination."""
+    products, ids = [], set()
+    expected = None
+    for page in range(1, 31):
+        batch, total, pages = fetch_catalog_page(page)
+        if (not isinstance(batch, list) or total < 0 or pages < 0
+                or pages != (total + 99) // 100 or pages > 30):
+            raise ValueError("Rosé Muse 目录页数异常")
+        expected = (total, pages) if expected is None else expected
+        rows = [p.get("id") for p in batch if isinstance(p, dict)]
+        if ((total, pages) != expected or len(rows) != len(batch)
+                or len(rows) != min(100, max(0, total - (page - 1)*100))
+                or any(type(x) is not int or x <= 0 for x in rows)
+                or len(set(rows)) != len(rows) or ids.intersection(rows)):
+            raise ValueError("Rosé Muse 目录分页不完整或重复")
+        ids.update(rows)
         products.extend(batch)
-        if len(batch) < 100:
-            break
-        page += 1
-        if page > 30:   # 保险：最多 30 页（3000 商品）
-            break
+        if page >= pages:
+            if len(products) != total:
+                raise ValueError("Rosé Muse 官网目录总数不一致")
+            return products
         time.sleep(PAGE_DELAY)
-    return products
+    raise ValueError("Rosé Muse 目录超过安全分页上限")
+
+
+def exact_product(pid, code):
+    """WooCommerce's official invalid-product ID JSON is explicit evidence."""
+    if not re.fullmatch(r"[1-9][0-9]*", str(pid)):
+        return "UNKNOWN"
+    url = SHOP + "/wp-json/wc/store/v1/products/" + str(pid)
+    req = Request(url, headers=BASE_HEADERS)
+    def exact(value):
+        a, b = urlsplit(value), urlsplit(url)
+        return a.scheme == "https" and a.netloc == b.netloc and a.path == b.path
+    try:
+        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            if not exact(resp.geturl()):
+                return "UNKNOWN"
+            data = json.loads(resp.read().decode("utf-8"))
+        if (str(data.get("id")) == str(pid) and str(data.get("sku") or "").strip().upper() == code
+                and data.get("type") in ("simple", "variable", "grouped", "external")):
+            return "LIVE"
+    except HTTPError as exc:
+        try:
+            if exc.code == 404 and exact(exc.geturl()):
+                data = json.loads(exc.read().decode("utf-8"))
+                if (data.get("code") == "woocommerce_rest_product_invalid_id"
+                        and (data.get("data") or {}).get("status") == 404):
+                    return "DELISTED"
+        except (ValueError, OSError, AttributeError):
+            pass
+    except (ValueError, OSError, AttributeError):
+        pass
+    return "UNKNOWN"
+
+
+def probe_delist(candidate):
+    ids = candidate["ids"]
+    if not ids or len(ids) > 4:
+        return "UNKNOWN"
+    for pid in ids:
+        status = exact_product(pid, candidate["code"])
+        if status != "DELISTED":
+            return status
+    return "DELISTED"
+
+
+def delist_candidates(previous, present_codes, present_ids):
+    groups = {}
+    for pid, record in previous.items():
+        if pid.startswith("_") or not isinstance(record, dict):
+            continue
+        code = str(record.get("sku") or "").strip().upper()
+        if not code or not re.fullmatch(r"[1-9][0-9]*", pid):
+            continue
+        group = groups.setdefault(code, {"code": code, "name": record.get("name", code),
+                                        "url": PRODUCT_URL_TEMPLATE.format(pid), "ids": [], "skus": [],
+                                        "active": False})
+        group["ids"].append(pid)
+        variants = record.get("variants") or {}
+        for variant in variants.values():
+            label = variant.get("label")
+            if label:
+                variant_code = variant.get("sku")
+                group["skus"].append(label + ("（" + variant_code + "）" if variant_code else ""))
+        if not variants:
+            group["skus"].append("商品货号 " + code + "（历史无独立规格记录）")
+        group["active"] |= (record.get("in_stock") is True or
+                            any(v.get("in_stock") is True for v in variants.values()))
+        if pid in present_ids:
+            present_codes.add(code)
+    return {code:p for code,p in groups.items() if p["active"] and code not in present_codes}
 
 def coming_soon(product):
     return ((product.get("add_to_cart") or {}).get("text") or "").strip().casefold() == "coming soon"
@@ -445,9 +539,17 @@ def main():
         ])
         return
 
-    raw_products = discover_products()
+    try:
+        raw_products = discover_products()
+    except Exception as exc:
+        logger.warning("日本官网目录读取失败，本轮保留旧状态：%s", exc)
+        if "--dry-run" not in sys.argv:
+            invalidate_round(load_state(), save_state)
+        return
     if not raw_products:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
+        if "--dry-run" not in sys.argv:
+            invalidate_round(load_state(), save_state)
         return
 
     prev = load_state()
@@ -464,6 +566,10 @@ def main():
     variants = discover_variations(raw_products)
     current = {}
     events = []
+    old_delisted = confirmed_keys(prev)
+    live_codes = set()
+    present_codes = {str(p.get("sku") or "").strip().upper() for p in raw_products if p.get("sku")}
+    present_ids = {str(p.get("id")) for p in raw_products}
 
     for p in raw_products:
         pid = str(p.get("id", "")).strip()
@@ -472,21 +578,27 @@ def main():
         url = PRODUCT_URL_TEMPLATE.format(pid)
         info = parse_product(p)
         code = info["sku"] or pid
+        style_code = info["sku"].strip().upper()
+        if style_code:
+            live_codes.add(style_code)
+        recovering = style_code in old_delisted
         current[pid] = info
 
         prev_info = prev.get(pid, {})
-        prev_skus = prev_info.get("in_stock") if isinstance(prev_info, dict) else None
+        prev_skus = False if recovering else (prev_info.get("in_stock") if isinstance(prev_info, dict) else None)
 
         # —— 上新检测 ——
         if pid not in seen:
             seen.add(pid)
-            if not is_baseline:
+            if not is_baseline and not recovering:
                 events.append({"type": "NEW", "product_name": info["name"], "code": code, "url": url, "image": info["image"], "time": datetime.now().isoformat()})
                 logger.info(f"🆕 上新: {info['name']}")
 
         # —— 多规格商品只比较各变体，避免重复推送整件卖空/补货 ——
         if p.get("type") == "variable" or prev_info.get("variants"):
             old_variants = prev_info.get("variants") or {}
+            if recovering:
+                old_variants = {vid: {**v, "in_stock": False} for vid, v in old_variants.items()}
             info["variants"] = dict(old_variants)
             for variation in p.get("variations") or []:
                 vid = str(variation.get("id", ""))
@@ -495,7 +607,8 @@ def main():
                     continue
                 info["variants"][vid] = variant
                 if not is_baseline:
-                    event = variant_event(info, code, url, variant, old_variants.get(vid))
+                    event = variant_event(info, code, url, variant,
+                                          {"in_stock": False} if recovering else old_variants.get(vid))
                     if event:
                         events.append(event)
                         logger.info("%s: %s", event["type"], stock_subject(event))
@@ -543,6 +656,19 @@ def main():
             logger.info("DRY RUN %s: %s", event["type"], stock_subject(event))
         logger.info("演练模式：未发通知、未写状态")
         return
+    if not is_baseline:
+        candidates = delist_candidates(prev, present_codes, present_ids)
+        reconcile_delists(prev, final_state, live_keys=live_codes, candidates=candidates,
+                          probe=probe_delist, send_email=send_email, brand="rosemuse",
+                          logger=logger, max_probes=3)
+        # On confirmed-style recovery, IDs that have not yet returned keep their
+        # historical labels but are compared as unavailable on future recovery.
+        for pid, old in list(final_state.items()):
+            if (not pid.startswith("_") and pid not in current
+                    and str(old.get("sku") or "").strip().upper() in (old_delisted & live_codes)):
+                final_state[pid] = {**old, "in_stock": False,
+                                    "variants": {vid: {**v, "in_stock": False}
+                                                 for vid,v in (old.get("variants") or {}).items()}}
     save_state(final_state)
 
     if is_baseline:

@@ -23,7 +23,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
-from delist_guard import reconcile as reconcile_delists, confirmed_keys
+from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
 # 降级渲染——返回 title 正常但无 SKU 区块的页面版本（失败率曾达 62-64%）。
@@ -485,9 +485,11 @@ def main():
         list_goods = fetch_list_goods()
     except Exception as e:
         logger.warning(f"列表页抓取失败: {e}，本轮作废，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
     if len(list_goods) < 10:
         logger.warning(f"列表仅 {len(list_goods)} 商品，数据异常，本轮作废")
+        invalidate_round(load_state(), save_state)
         return
 
     prev = load_state()
@@ -604,7 +606,8 @@ def main():
 
     # 失败率防线：详情页大面积失败 → 数据不可信 → 本轮作废
     if targets and transient / len(targets) > MAX_ITEM_FAILURE_RATE:
-        logger.warning(f"详情页失败率 {failed}/{len(targets)} 超阈值，本轮作废，保留旧状态")
+        logger.warning(f"详情页失败率 {transient}/{len(targets)} 超阈值，本轮作废，保留旧状态")
+        invalidate_round(prev, save_state)
         return
 
     logger.info(f"本轮完成: {len(targets)} 商品体检, {failed} 失败, {len(events)} 个变化")

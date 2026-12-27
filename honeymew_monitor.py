@@ -14,7 +14,8 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
-from urllib.parse import urlencode, quote
+from urllib.parse import urlencode, quote, urlsplit
+from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 
 # ======================== 配置 ========================
 BASE_URL = "https://mycolor.jp/honeymew"
@@ -108,6 +109,8 @@ def fetch_all_products():
     422 条记录只需 1 个请求
     """
     all_products = []
+    ids = set()
+    expected_total = None
     start = 0
     while True:
         url = (f"{PRODUCTS_API}?limit={PAGE_LIMIT}&start={start}"
@@ -115,16 +118,25 @@ def fetch_all_products():
                "&with=aux,belonging_to,indexsummary"
                f"&tagp={quote(TAGP)}")
         data = fetch_json(url)
-        prods = data.get("data", [])
-        if not prods:
-            break
+        if (not isinstance(data, dict) or data.get("success") is not True
+                or data.get("statuscode") != 200 or data.get("system_status") != "normal"
+                or type(data.get("total")) is not int or not isinstance(data.get("data"), list)):
+            raise ValueError("MyColor 目录响应异常")
+        prods, total = data["data"], data["total"]
+        expected_total = total if expected_total is None else expected_total
+        page_ids = [p.get("shortid") for p in prods if isinstance(p, dict)]
+        if (total != expected_total or len(page_ids) != len(prods)
+                or any(not isinstance(x, str) or not x for x in page_ids)
+                or len(set(page_ids)) != len(page_ids) or ids.intersection(page_ids)):
+            raise ValueError("MyColor 目录分页重复或不完整")
+        ids.update(page_ids)
         all_products.extend(prods)
-        total = data.get("total", len(all_products))
         logger.info(f"start={start}: {len(prods)} 条记录 (累计 {len(all_products)}/{total})")
-        if len(all_products) >= total or len(prods) < PAGE_LIMIT:
-            break
+        if len(all_products) == total:
+            return all_products
+        if len(all_products) > total or len(prods) < PAGE_LIMIT:
+            raise ValueError("MyColor 目录未达到官方总数")
         start += PAGE_LIMIT
-    return all_products
 
 def parse_record(p):
     """
@@ -187,6 +199,122 @@ def parse_record(p):
         "skus": skus,
         "prices": prices,
     }
+# ======================== 整款下架（日本官网 root） ========================
+ROOT_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+
+
+def root_identity(p):
+    """Use the explicit root product number and linked root UUID, never title."""
+    code = str(p.get("root_product_number") or "").strip().upper()
+    parents = p.get("belonging_to")
+    if not code or not isinstance(parents, list) or len(parents) != 1:
+        return {}
+    root = parents[0]
+    if not isinstance(root, dict):
+        return {}
+    rid = root.get("shortid")
+    if (not isinstance(rid, str) or not ROOT_UUID.fullmatch(rid)
+            or str(root.get("product_number") or "").strip().upper() != code):
+        return {}
+    return {"style_code": code, "root_id": rid.lower(), "root_url": f"{BASE_URL}/item/{rid.lower()}"}
+
+
+def exact_product_record(rid):
+    """Read one exact MyColor record; accept only product-specific JSON 404."""
+    if not isinstance(rid, str) or not ROOT_UUID.fullmatch(rid):
+        return "UNKNOWN", {}
+    url = f"{PRODUCTS_API}/{rid}?with=aux,belonging_to,indexsummary"
+    def exact_url(value):
+        a, b = urlsplit(value), urlsplit(url)
+        return a.scheme == "https" and a.netloc == b.netloc and a.path == b.path
+    req = Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json,*/*", "Accept-Language": "ja,en;q=0.9",
+                                "Referer": BASE_URL + "/category_all"})
+    try:
+        with urlopen(req, timeout=REQUEST_TIMEOUT) as response:
+            if not exact_url(response.geturl()):
+                return "UNKNOWN", {}
+            payload = json.loads(response.read().decode("utf-8"))
+        data = payload.get("data")
+        if (payload.get("success") is True and payload.get("statuscode") == 200
+                and payload.get("system_status") == "normal" and isinstance(data, dict)
+                and data.get("shortid") == rid):
+            return "LIVE", data
+    except HTTPError as exc:
+        try:
+            if exc.code == 404 and exact_url(exc.geturl()):
+                payload = json.loads(exc.read().decode("utf-8"))
+                if (payload.get("success") is False and payload.get("status") == "Not Found"
+                        and payload.get("statuscode") == 404 and payload.get("system_status") == "normal"
+                        and payload.get("cause") == rid):
+                    return "DELISTED", {}
+        except (ValueError, OSError, AttributeError):
+            pass
+    except (ValueError, OSError, AttributeError):
+        pass
+    return "UNKNOWN", {}
+
+
+def probe_delist(candidate):
+    """Every known root link for the same real style must explicitly be gone."""
+    roots = candidate["roots"]
+    # One style may be reissued under a different root; never infer whole-style
+    # deletion from a single color record, or from unchecked sibling roots.
+    if not roots or len(roots) > 4:
+        return "UNKNOWN"
+    for rid in roots:
+        result, product = exact_product_record(rid)
+        if result == "LIVE":
+            if str(product.get("product_number") or "").strip().upper() == candidate["code"]:
+                return "LIVE"
+            return "UNKNOWN"
+        if result != "DELISTED":
+            return "UNKNOWN"
+    return "DELISTED"
+
+
+def delist_candidates(state, present_codes, present_ids):
+    groups = {}
+    for rid, old in state.items():
+        if rid.startswith("_") or not isinstance(old, dict):
+            continue
+        code, root = old.get("style_code"), old.get("root_id")
+        if not code or not isinstance(root, str) or not ROOT_UUID.fullmatch(root):
+            continue
+        group = groups.setdefault(code, {"code": code, "name": old.get("name", code),
+                                        "url": old["root_url"], "skus": [], "roots": set(), "active": False})
+        group["roots"].add(root)
+        group["skus"].extend(old.get("skus", {}).keys())
+        group["active"] |= any(v is False for v in old.get("skus", {}).values())
+        if rid in present_ids:
+            present_codes.add(code)
+    return {code: {**p, "roots": sorted(p["roots"])} for code, p in groups.items()
+            if p["active"] and code not in present_codes}
+
+
+def migrate_missing_identity(prev, final_state, present_ids, budget=4):
+    """Old snapshots retained only color UUID. Recover root only from exact API,
+    never guess from title or use a missing legacy color as a whole-style alert."""
+    attempted = dict(prev.get("_delist_legacy_attempts", {}))
+    round_no = int(prev.get("_delist", {}).get("round", 0)) + 1
+    queue = [rid for rid, old in prev.items() if not rid.startswith("_") and rid not in present_ids
+             and isinstance(old, dict) and not old.get("style_code")
+             and ROOT_UUID.fullmatch(rid)
+             and any(v is False for v in old.get("skus", {}).values())]
+    queue.sort(key=lambda rid: (attempted.get(rid, 0), rid))
+    for rid in queue[:budget]:
+        attempted[rid] = round_no
+        result, record = exact_product_record(rid)
+        if result == "LIVE":
+            meta = root_identity(record)
+            if meta:
+                final_state[rid] = {**final_state[rid], **meta}
+                attempted.pop(rid, None)
+    final_state["_delist_legacy_attempts"] = attempted
+    unresolved = sum(not final_state[rid].get("style_code") for rid in queue)
+    if unresolved:
+        logger.warning("旧版缺真实款号/根商品链接的历史颜色=%s；逐轮补身份，不能直接发整款下架", unresolved)
+
+
 # ======================== 通知 ========================
 def send_email(subject, body_html):
     recipients = resolve_recipients()
@@ -428,9 +556,11 @@ def main():
         products = fetch_all_products()
     except Exception as e:
         logger.warning(f"获取商品列表失败: {e}，本轮跳过，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
     if not products:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
 
     prev = load_state()
@@ -454,6 +584,11 @@ def main():
     new_state = {}
     new_prices = {}
     events = []
+    old_delisted = confirmed_keys(prev)
+    live_codes = set()
+    present_codes = {str(p.get("root_product_number") or "").strip().upper()
+                     for p in products if p.get("root_product_number")}
+    present_ids = {p.get("shortid") for p in products}
 
     for p in products:
         rid = p.get("shortid", "")
@@ -462,12 +597,23 @@ def main():
         info = parse_record(p)
         if not info["skus"]:
             continue
-        new_state[rid] = {"name": info["name"], "skus": info["skus"]}
+        meta = root_identity(p)
+        style_code = meta.get("style_code")
+        if style_code:
+            live_codes.add(style_code)
+        old_skus = prev.get(rid, {}).get("skus", {})
+        if style_code in old_delisted:
+            old_skus = {label: True for label in old_skus}
+        new_state[rid] = {"name": info["name"], "skus": {**old_skus, **info["skus"]}, **meta}
+        # Preserve verified metadata if this response temporarily lacks it.
+        if not meta and prev.get(rid, {}).get("style_code"):
+            for field in ("style_code", "root_id", "root_url"):
+                new_state[rid][field] = prev[rid][field]
         new_prices[rid] = info.get("prices", {})
 
-        is_new = rid not in seen_ids
-        if is_new:
-            seen_ids.add(rid)
+        recovering = style_code in old_delisted
+        is_new = rid not in seen_ids and not recovering
+        seen_ids.add(rid)
 
         # 首轮建基线：只记录状态，不做事件检测
         if first_run:
@@ -483,7 +629,7 @@ def main():
             # ===== 卖空/补货对比（颜色×尺码级）=====
             prev_skus = prev.get(rid, {}).get("skus", {})
             for sn, so in info["skus"].items():
-                was = prev_skus.get(sn, False)
+                was = True if recovering else prev_skus.get(sn, False)
                 sku_image = info["sku_images"].get(sn, "") or info["main_image"]
                 if so and not was:
                     events.append({"type": "SOLD_OUT", "product_name": info["name"], "sku": sn, "number": info["number"], "url": info["url"], "image": sku_image, "time": datetime.now().isoformat()})
@@ -529,7 +675,20 @@ def main():
     final_state = dict(prev)
     final_state.update(new_state)
     final_state["_seen_ids"] = sorted(seen_ids)
-    final_state["_prices"] = new_prices
+    final_state["_prices"] = {**prev.get("_prices", {}), **new_prices}
+    if not first_run:
+        migrate_missing_identity(prev, final_state, present_ids)
+        candidates = delist_candidates(final_state, present_codes, present_ids)
+        reconcile_delists(prev, final_state, live_keys=live_codes, candidates=candidates,
+                          probe=probe_delist, send_email=send_email, brand="honeymew",
+                          logger=logger, max_probes=3)
+        # A confirmed entire-style withdrawal invalidated every old color's stock.
+        # When one color returns, keep other exact historical SKUs but make their
+        # next appearance a restock, even after the style tombstone is cleared.
+        for rid, old in list(final_state.items()):
+            if (not rid.startswith("_") and rid not in new_state
+                    and old.get("style_code") in (old_delisted & live_codes)):
+                final_state[rid] = {**old, "skus": {label: True for label in old.get("skus", {})}}
     save_state(final_state)
     logger.info(f"状态已保存（已记录 {len(seen_ids)} 条）")
 

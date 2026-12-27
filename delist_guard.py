@@ -20,6 +20,25 @@ def confirmed_keys(state):
             if isinstance(row, dict) and row.get("confirmed")}
 
 
+def invalidate_round(previous_state, save_state):
+    """Reset only unconfirmed streaks when the entire source round fails."""
+    prior = previous_state.get("_delist", {})
+    if not isinstance(prior, dict):
+        return False
+    if not any(row.get("streak") and not row.get("confirmed")
+               for row in prior.get("records", {}).values()):
+        return False
+    state = dict(previous_state)
+    guard = copy.deepcopy(prior)
+    guard["round"] = int(guard.get("round", 0)) + 1
+    for row in guard.get("records", {}).values():
+        if not row.get("confirmed"):
+            row["streak"] = 0
+    state["_delist"] = guard
+    save_state(state)
+    return True
+
+
 def _meta(candidate):
     # Keep a stable exact item locator and every known historical SKU. Do not
     # synthesize color/size or use product titles as identities.

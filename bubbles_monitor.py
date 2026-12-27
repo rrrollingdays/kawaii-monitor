@@ -13,6 +13,8 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
+from shopify_delist import confirmed_keys, is_catalog_complete, product_code, reconcile_shopify
+from delist_guard import invalidate_round
 from urllib.parse import urlencode, unquote
 
 # ======================== 配置 ========================
@@ -98,11 +100,16 @@ def clean_img_url(src):
     return src.replace("&amp;", "&").split("&width")[0].split("?width")[0]
 
 # ======================== 商品获取 ========================
+_delist_catalog_complete = False
+
+
 def fetch_all_products():
     """
     用全站 products.json 接口一次性获取全部商品（含 SKU 卖空状态）
     目前 144 个商品，1 页 250 上限直接拿完；商品增多自动翻页
     """
+    global _delist_catalog_complete
+    _delist_catalog_complete = False
     products = []
     for page in range(1, MAX_PAGES + 1):
         url = f"{COLLECTION_JSON_URL}?limit={PAGE_SIZE}&page={page}"
@@ -114,12 +121,17 @@ def fetch_all_products():
                 # 首页失败，本轮数据不可信，作废
                 raise
             break  # 中间页失败，用已拿到的部分（不会误报）
-        prods = data.get("products", [])
+        if not isinstance(data, dict) or not isinstance(data.get("products"), list):
+            logger.warning("目录 JSON 无有效 products 列表，禁止下架判断")
+            break
+        prods = data["products"]
         if not prods:
+            _delist_catalog_complete = is_catalog_complete(products)
             break
         products.extend(prods)
         logger.info(f"第 {page} 页: {len(prods)} 个商品 (累计 {len(products)})")
         if len(prods) < PAGE_SIZE:
+            _delist_catalog_complete = is_catalog_complete(products)
             break
     return products
 
@@ -369,12 +381,15 @@ def main():
         products = fetch_all_products()
     except Exception as e:
         logger.warning(f"获取商品列表失败: {e}，本轮跳过，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
     if not products:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
 
     prev = load_state()
+    confirmed = confirmed_keys(prev)
 
     # 上新检测：维护一个独立的"已见过商品"集合
     seen_urls = set(prev.get("_seen_urls", []))
@@ -438,9 +453,9 @@ def main():
         raw_handle = unquote(handle)
         product_number = re.sub(r'-copy$|-1$|-2$', '', raw_handle)
 
-        is_new = url not in seen_urls
-        if is_new:
-            seen_urls.add(url)
+        recovered = product_code(url, True) in confirmed
+        is_new = url not in seen_urls and not recovered
+        seen_urls.add(url)
 
         # 首轮建基线：只记录状态，不做事件检测
         if first_run:
@@ -455,6 +470,8 @@ def main():
         else:
             # ===== 卖空/补货对比 =====
             prev_skus = prev.get(url, {}).get("skus", {})
+            if recovered:
+                prev_skus = {label: True for label in cur}
             for sn, so in cur.items():
                 was = prev_skus.get(sn, False)
                 sku_image = img_by_name.get(sn, "") or main_image
@@ -511,7 +528,14 @@ def main():
     final_state = dict(prev)
     final_state.update(new_state)
     final_state["_seen_urls"] = sorted(seen_urls)
-    final_state["_prices"] = new_prices
+    final_state["_prices"] = {**prev.get("_prices", {}), **new_prices}
+    if not first_run:
+        reconcile_shopify(prev, final_state, current=new_state,
+                          catalog_keys=[f"{BASE_URL}/products/{p.get('handle', '')}" for p in products],
+                          catalog_complete=_delist_catalog_complete,
+                          key_to_url=lambda url: url, collapse_suffix=True,
+                          buyable=False, brand="BUBBLES",
+                          logger=logger, send_email=send_email)
     save_state(final_state)
     logger.info(f"状态已保存（已记录 {len(seen_urls)} 个商品）")
 

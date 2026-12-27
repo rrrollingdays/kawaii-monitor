@@ -9,11 +9,13 @@ ANDMARY (andmary.co.jp, Shopify 建站) 卖空/补货/上新/折扣监控脚本
 - 首轮运行仅建立基线，不推送任何通知（避免重建刷屏）
 """
 import sys, os, re, json, smtplib, logging, ssl, time
-from datetime import datetime
+from datetime import datetime, timezone
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
+from shopify_delist import confirmed_keys, is_catalog_complete, product_code, reconcile_shopify
+from delist_guard import invalidate_round
 from urllib.parse import urlencode
 
 SHOP = "https://andmary.co.jp"
@@ -285,15 +287,24 @@ def fetch_json(url, retries=4, base_delay=5):
                 continue
             raise
 
+_delist_catalog_complete = False
+
+
 def discover_products():
     """翻页拉取全站商品 JSON（每页最多 250 个）"""
+    global _delist_catalog_complete
+    _delist_catalog_complete = False
     products = []
     page = 1
     while True:
         data = fetch_json(COLLECTION_JSON.format(page=page))
-        batch = data.get("products", [])
+        if not isinstance(data, dict) or not isinstance(data.get("products"), list):
+            logger.warning("目录 JSON 无有效 products 列表，禁止下架判断")
+            break
+        batch = data["products"]
         products.extend(batch)
         if len(batch) < 250:
+            _delist_catalog_complete = is_catalog_complete(products)
             break
         page += 1
         if page > 20:   # 保险：最多 20 页（5000 商品）
@@ -372,12 +383,18 @@ def main():
         ])
         return
 
-    raw_products = discover_products()
+    try:
+        raw_products = discover_products()
+    except Exception:
+        invalidate_round(load_state(), save_state)
+        raise
     if not raw_products:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
 
     prev = load_state()
+    confirmed = confirmed_keys(prev)
     seen = set(prev.get("_seen", []))
     # 双保险：_seen 为空但已有商品状态，从旧状态恢复
     product_states = {k: v for k, v in prev.items() if not k.startswith("_")}
@@ -404,11 +421,14 @@ def main():
         color_images = info["color_images"]
         prev_info = prev.get(handle, {})
         prev_skus = prev_info.get("skus", {}) if isinstance(prev_info, dict) else {}
+        recovered = product_code(handle) in confirmed
+        if recovered:
+            prev_skus = {label: False for label in info["skus"]}
 
         # —— 上新检测 ——
         if handle not in seen:
             seen.add(handle)
-            if not is_baseline:
+            if not is_baseline and not recovered:
                 first_sku = next(iter(info["skus"].keys()), "")
                 sku_image = color_images.get(first_sku, "") or info["image"]
                 events.append({"type": "NEW", "product_name": info["name"], "code": handle, "sku": first_sku, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
@@ -457,6 +477,19 @@ def main():
             final_state[h] = old
             logger.info(f"本轮未扫到，保留旧状态: {old.get('name', h)}")
     final_state["_seen"] = sorted(seen)
+    if _delist_catalog_complete:
+        final_state["_last_catalog_handles"] = sorted({p["handle"] for p in raw_products})
+        final_state["_last_catalog_coverage"] = {
+            "observed_at_utc": datetime.now(timezone.utc).isoformat(),
+            "catalog_count": len(raw_products), "parsed_count": len(current),
+        }
+    if not is_baseline:
+        reconcile_shopify(prev, final_state, current=current,
+                          catalog_keys=[p.get("handle", "") for p in raw_products],
+                          catalog_complete=_delist_catalog_complete,
+                          key_to_url=PRODUCT_URL_TEMPLATE.format, collapse_suffix=False,
+                          buyable=True, brand="ANDMARY",
+                          logger=logger, send_email=send_email)
     save_state(final_state)
 
     if is_baseline:

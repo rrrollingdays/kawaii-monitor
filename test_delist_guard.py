@@ -1,6 +1,6 @@
 import unittest, logging, sys, types
 from unittest.mock import patch
-from delist_guard import reconcile, confirmed_keys
+from delist_guard import reconcile, confirmed_keys, invalidate_round
 
 class GuardTests(unittest.TestCase):
     def setUp(self):
@@ -52,6 +52,15 @@ class GuardTests(unittest.TestCase):
         self.step(live={"A"})
         self.assertFalse(self.step("LIVE")["pending"])
         self.assertEqual(len(self.mail),1)
+    def test_failed_catalog_resets_only_unconfirmed(self):
+        self.step(); self.step()
+        self.state["old"]={"skus":{"A":True},"price":123}
+        saved=[]
+        self.assertTrue(invalidate_round(self.state,saved.append))
+        self.assertEqual(saved[0]["old"],self.state["old"])
+        self.state=saved[0]
+        self.step()
+        self.assertFalse(self.mail)
     def test_legacy_fails_not_evidence(self):
         self.state={"_fail_count":{"A":900}}
         self.step(); self.step()

@@ -18,6 +18,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 
 OFFICIAL_ARCHIVE = "https://shop.axesfemme.com/catalog/chalmiere/specialarchive.html"
 OFFICIAL_SERIES_STATE = "_official_series"
@@ -464,14 +465,77 @@ def load_japan_snapshot(catalog, fetch=fetch_official_html, workers=3):
         return {code: result for code, result in pool.map(one, catalog.items()) if result is not None}
 
 
+# The live axes femme invalid-product route currently redirects to generic
+# Form/Error.aspx ("システムエラーが発生しました。システム管理者に連絡してください。").
+# Generic system errors are never evidence of a withdrawn product.
+# Accept only an explicit product-specific message in the official error panel.
+ERROR_MESSAGE = re.compile(r'<div\b[^>]*class=["\'][^"\']*\bdvErrorContents\b[^"\']*["\'][^>]*>(.*?)</div>', re.S | re.I)
+PRODUCT_ABSENT = re.compile(r"^(?:お探しの|指定された|該当の|こちらの|この)?商品(?:は|が)(?:現在)?(?:存在しません|見つかりません|販売終了(?:しました|となりました)|販売を終了しました|お取り扱いを終了しました)[。！!]?$")
+
+
+def classify_japan_delist(code, url, status, final_url, html):
+    """Distinguish a precise official product error from generic errors/redirects."""
+    original, actual = urlsplit(official_url(url)), urlsplit(final_url)
+    if actual.scheme != "https" or actual.hostname != original.hostname:
+        return "UNKNOWN"
+    if status not in (200, 404, 410):
+        return "UNKNOWN"
+    if not (actual.path == original.path or actual.path.lower() == "/form/error.aspx"):
+        return "UNKNOWN"
+    # Healthy product parsing includes exact official code and real SKU controls.
+    if status == 200 and actual.path == original.path:
+        try:
+            parse_japan_product(code, url, html)
+            return "LIVE"
+        except ValueError:
+            pass
+    messages = [clean_text(x) for x in ERROR_MESSAGE.findall(html)]
+    if len(messages) == 1 and PRODUCT_ABSENT.fullmatch(messages[0]):
+        return "DELISTED"
+    return "UNKNOWN"
+
+
+def probe_delist(candidate):
+    url = official_url(candidate["url"])
+    if not re.search(r"/brandproduct/chalmiere/0/" + re.escape(candidate["code"]) + r"(?:/|$)",
+                     urlsplit(url).path, re.I):
+        return "UNKNOWN"
+    req = Request(url, headers=BASE_HEADERS)
+    try:
+        with urlopen(req, timeout=REQUEST_TIMEOUT) as response:
+            return classify_japan_delist(candidate["code"], url, response.status,
+                                          response.geturl(), response.read().decode("utf-8-sig", errors="replace"))
+    except HTTPError as exc:
+        try:
+            if exc.code in (404, 410):
+                return classify_japan_delist(candidate["code"], url, exc.code,
+                                              exc.geturl(), exc.read().decode("utf-8-sig", errors="replace"))
+        except (OSError, ValueError):
+            pass
+    except (OSError, ValueError):
+        pass
+    return "UNKNOWN"
+
+
+def delist_candidates(previous, catalog):
+    return {code: {"code": code, "name": item["name"], "url": item["url"],
+                   "skus": [f"{v['label']}（{vid}）" for vid, v in item["variants"].items()]}
+            for code, item in (previous or {}).get("products", {}).items()
+            if code not in catalog and any(v.get("buyable") is True for v in item.get("variants", {}).values())}
+
+
 def reconcile_japan(previous, current, official_codes=(), catalog_codes=()):
     baseline = not previous
     products = dict(previous.get("products", {})) if previous else {}
     pending = dict(previous.get("pending", {})) if previous else {}
     baseline_unparsed = (set(previous.get("baseline_unparsed", [])) if previous
                          else set(catalog_codes) - current.keys())
+    withdrawn = confirmed_keys(previous or {})
     for code, result in current.items():
         before = products.get(code)
+        if before and code in withdrawn:
+            before = {**before, "variants": {vid: {**variant, "buyable": False}
+                                              for vid, variant in before["variants"].items()}}
         if not baseline:
             for event in product_events(code, before, result, code.lower() in official_codes or code in baseline_unparsed):
                 group = "stock" if event["type"] in ("RESTOCK", "SOLD_OUT") else (
@@ -515,11 +579,19 @@ def deliver_japan_pending(pending, current, notify=send_japan_alerts):
 
 
 def check_japan_stock(state, *, dry_run=False):
-    catalog = japan_catalog()
     previous = state.get(JP_STATE_KEY)
-    current = load_japan_snapshot(catalog)
-    if len(current) < max(1, len(catalog) * 0.85):
-        raise ValueError(f"日本站规格读取覆盖率不足：{len(current)}/{len(catalog)}；不报警、不改基线")
+    def save_invalidated(new_jp_state):
+        state[JP_STATE_KEY] = new_jp_state
+        save_state(state)
+    try:
+        catalog = japan_catalog()
+        current = load_japan_snapshot(catalog)
+        if len(current) < max(1, len(catalog) * 0.85):
+            raise ValueError(f"日本站规格读取覆盖率不足：{len(current)}/{len(catalog)}；不报警、不改基线")
+    except Exception:
+        if not dry_run and previous is not None:
+            invalidate_round(previous, save_invalidated)
+        raise
     if dry_run:
         logger.info("日本站只读验证：%d/%d 商品、%d 规格；无邮件、无状态写入",
                     len(current), len(catalog), sum(len(v["variants"]) for v in current.values()))
@@ -530,6 +602,17 @@ def check_japan_stock(state, *, dry_run=False):
     if previous is None:
         logger.info("日本站库存基线：%d/%d 商品、%d 规格，不重发历史通知",
                     len(current), len(catalog), sum(len(v["variants"]) for v in current.values()))
+    if previous is not None:
+        candidates = delist_candidates(previous, catalog)
+        reconcile_delists(previous, updated, live_keys=current.keys(), candidates=candidates,
+                          probe=probe_delist, send_email=send_email, brand="chalmiere",
+                          logger=logger)
+        # Obsolete unsent stock/price events must not fire after a confirmed
+        # entire-style withdrawal. Newly recovered variants produce fresh events.
+        confirmed = confirmed_keys(updated)
+        for key, event in list(updated["pending"].items()):
+            if event["code"] in confirmed:
+                del updated["pending"][key]
     deliver_japan_pending(updated["pending"], current)
     save_state(state)
     logger.info("日本站商品规格复核 %d/%d；待送达 %d 条", len(current), len(catalog), len(updated["pending"]))
