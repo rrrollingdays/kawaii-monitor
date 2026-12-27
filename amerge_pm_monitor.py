@@ -15,7 +15,9 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, parse_qs
+from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
+from delist_html_evidence import fetch_evidence, evidence_kind
 
 BASE = "https://onlinestore.pandm.co.jp"
 BRAND = BASE + "/shop/brand/amerge"
@@ -250,6 +252,57 @@ def parse_detail(gid):
             stocks[name] = not ("在庫なし" in val or "完売" in val or "売り切れ" in val)
     return hinban, stocks
 
+def probe_delisted(candidate):
+    # All historical representative GIDs for the same true item number must
+    # explicitly disappear. A single deleted color cannot delist a product.
+    for url in candidate["urls"]:
+        status, final, body = fetch_evidence(url, BASE_HEADERS)
+        verdict = evidence_kind("amerge", url, status, final, body)
+        if verdict != "DELISTED":
+            return "UNKNOWN"
+    # Cross-check the official exact item-number search to catch a previously
+    # unseen color/size URL even when the main listing changed.
+    query_url = BASE + "/shop/goods/search.aspx?" + urlencode(
+        {"brand": "amerge", "search": "x", "keyword": candidate["code"]})
+    status, final, body = fetch_evidence(query_url, BASE_HEADERS)
+    parsed = urlsplit(final)
+    if (status != 200 or parsed.hostname != urlsplit(BASE).hostname
+            or parsed.path != "/shop/goods/search.aspx"
+            or parse_qs(parsed.query).get("keyword") != [candidate["code"]]
+            or 'block-search-goods--header' not in body
+            or 'block-goods-list--sale-items' not in body
+            or 'block_list_personalize' not in body):
+        return "UNKNOWN"
+    cards = re.findall(r'href=["\'](?:https://onlinestore\.pandm\.co\.jp)?/shop/g/(g\d+)/', body)
+    if any(gid.startswith("g" + candidate["code"]) for gid in cards):
+        return "LIVE"
+    # Search absence only corroborates all explicit historical detail errors.
+    return "DELISTED"
+
+
+def candidate_styles(previous, current_items):
+    groups = {}
+    for gid, old in previous.items():
+        if gid.startswith("_") or not isinstance(old, dict):
+            continue
+        code = old.get("hinban", "")
+        if not re.fullmatch(r"\d{12}", code) or not gid.startswith("g" + code):
+            continue
+        stocks = old.get("stocks", {})
+        if not stocks:
+            continue
+        group = groups.setdefault(code, {"code": code, "name": old.get("name", code),
+            "url": DETAIL_URL.format(gid=gid), "urls": [], "skus": [], "was_buyable": False})
+        group["urls"].append(DETAIL_URL.format(gid=gid))
+        group["skus"].extend(stocks)
+        group["was_buyable"] |= any(v is True for v in stocks.values())
+    # Even an unparsed listed sibling protects the whole item against delisting.
+    active_codes = {code for code in groups
+                    if any(gid.startswith("g" + code) for gid in current_items)}
+    return {code: group for code, group in groups.items()
+            if code not in active_codes and group["was_buyable"]}
+
+
 def load_state():
     if os.path.exists(STATE_FILE):
         try:
@@ -277,9 +330,15 @@ def main():
         ])
         return
 
-    items = discover_gids()
+    try:
+        items = discover_gids()
+    except Exception:
+        logger.exception("商品目录读取失败，保留旧状态")
+        invalidate_round(load_state(), save_state)
+        return
     if not items:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
 
     prev = load_state()
@@ -289,11 +348,13 @@ def main():
         seen = set(product_states.keys())
     is_baseline = not product_states
 
+    confirmed = confirmed_keys(prev)
+    recovered_skus = set()
     current = {}
     events = []
     for i, (gid, info) in enumerate(items.items()):
         hinban, stocks = parse_detail(gid)
-        if not stocks:
+        if not stocks or not re.fullmatch(r"\d{12}", hinban) or not gid.startswith("g" + hinban):
             # 详情页无库存字段，跳过该 gID，避免误判卖空
             logger.warning(f"无库存字段，跳过: {gid} {info['name']}")
             time.sleep(DETAIL_DELAY); continue
@@ -308,15 +369,19 @@ def main():
         # 上新
         if gid not in seen:
             seen.add(gid)
-            if not is_baseline:
+            if not is_baseline and hinban not in confirmed:
                 first_sku = next(iter(stocks.keys()), info["variation"])
                 events.append({"type": "NEW", "product_name": info["name"], "code": hinban, "sku": first_sku, "url": url, "image": info["image"]})
                 logger.info(f"🆕 上新: {info['name']} ({hinban})")
 
         # 卖空/补货
-        if not is_baseline and prev_stocks:
+        if not is_baseline and (prev_stocks or hinban in confirmed):
             for sn, available in stocks.items():
-                was = prev_stocks.get(sn, True)
+                was = False if hinban in confirmed else prev_stocks.get(sn, True)
+                if hinban in confirmed:
+                    if (hinban, sn) in recovered_skus:
+                        continue
+                    recovered_skus.add((hinban, sn))
                 if available and not was:
                     events.append({"type": "RESTOCK", "product_name": info["name"], "code": hinban, "sku": sn, "url": url, "image": info["image"]})
                     logger.info(f"📦 补货: {info['name']} - {sn}")
@@ -350,6 +415,12 @@ def main():
         if not gid.startswith("_") and gid not in current and isinstance(old, dict) and old.get("stocks"):
             final_state[gid] = old
     final_state["_seen"] = sorted(seen)
+    if not is_baseline:
+        reconcile_delists(prev, final_state,
+                          live_keys={info["hinban"] for info in current.values()},
+                          candidates=candidate_styles(product_states, items),
+                          probe=probe_delisted, send_email=send_email, brand="amerge",
+                          logger=logger, max_probes=6)
     save_state(final_state)
 
     if is_baseline:

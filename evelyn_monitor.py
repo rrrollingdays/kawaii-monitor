@@ -15,7 +15,9 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, parse_qs
+from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
+from delist_html_evidence import fetch_evidence, evidence_kind
 
 BASE = "https://evelyn.tokyo.jp"
 BRAND = BASE + "/item?brand_id=1"
@@ -263,6 +265,31 @@ def parse_detail(detail):
             stocks[f"色{code}-{sv.strip()}"] = available
     return hinban, stocks
 
+def probe_delisted(candidate):
+    # Official detail route recorded by a previous successful exact code parse.
+    url = candidate["url"]
+    status, final, body = fetch_evidence(url, BASE_HEADERS)
+    verdict = evidence_kind("evelyn", url, status, final, body)
+    if verdict != "DELISTED":
+        return "UNKNOWN"
+    # A republished product can get a new suffix; exact official keyword search
+    # must not show the old code under another product route.
+    query_url = BASE + "/item?" + urlencode({"brand_id": "1", "freeword": candidate["code"]})
+    search_status, search_final, page = fetch_evidence(query_url, BASE_HEADERS)
+    if (search_status != 200 or urlsplit(search_final).hostname != urlsplit(BASE).hostname
+            or urlsplit(search_final).path != "/item"
+            or parse_qs(urlsplit(search_final).query).get("freeword") != [candidate["code"]]
+            or "evelyn" not in page or "goodsTile" not in page):
+        return "UNKNOWN"
+    codes = set(re.findall(r'data-ga_ec_goods_id="([^"]+)"', page))
+    links = re.findall(r'/item/detail/[^/"\s?]+', page)
+    if candidate["code"] in codes or any(re.search(r"_" + re.escape(candidate["code"]) + r"_\d+$", link) for link in links):
+        return "LIVE"
+    # The site's explicit exact detail error is the affirmative evidence.
+    # Search nonappearance only cross-checks a possible new route.
+    return "DELISTED"
+
+
 def load_state():
     if os.path.exists(STATE_FILE):
         try:
@@ -290,9 +317,15 @@ def main():
         ])
         return
 
-    items = discover_cards()
+    try:
+        items = discover_cards()
+    except Exception:
+        logger.exception("商品目录读取失败，保留旧状态")
+        invalidate_round(load_state(), save_state)
+        return
     if not items:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
 
     prev = load_state()
@@ -302,17 +335,20 @@ def main():
         seen = set(product_states.keys())
     is_baseline = not product_states
 
+    confirmed = confirmed_keys(prev)
+    seen.update(confirmed)
     current = {}
     events = []
     for i, (hinban, info) in enumerate(items.items()):
-        _, stocks = parse_detail(info["detail"])
-        if not stocks:
+        parsed_code, stocks = parse_detail(info["detail"])
+        if parsed_code != hinban or not stocks:
             # 详情页无库存字段，跳过该品番，避免误判卖空
             logger.warning(f"无库存字段，跳过: {hinban} {info['name']}")
             time.sleep(DETAIL_DELAY); continue
         url = info["url"]
         cur = {"name": info["name"], "hinban": hinban,
-               "price": info["price"], "image": info["image"], "stocks": stocks}
+               "price": info["price"], "image": info["image"], "stocks": stocks,
+               "official_url": DETAIL_URL.format(gid=info["detail"])}
         current[hinban] = cur
 
         prev_info = prev.get(hinban, {})
@@ -329,7 +365,7 @@ def main():
         # 卖空/补货
         if not is_baseline and prev_stocks:
             for sn, available in stocks.items():
-                was = prev_stocks.get(sn, True)
+                was = False if hinban in confirmed else prev_stocks.get(sn, True)
                 if available and not was:
                     events.append({"type": "RESTOCK", "product_name": info["name"], "code": hinban, "sku": sn, "url": url, "image": info["image"]})
                     logger.info(f"📦 补货: {info['name']} - {sn}")
@@ -363,6 +399,30 @@ def main():
         if not gid.startswith("_") and gid not in current and isinstance(old, dict) and old.get("stocks"):
             final_state[gid] = old
     final_state["_seen"] = sorted(seen)
+    if not is_baseline:
+        candidates = {}
+        unresolved = []
+        for code, old in product_states.items():
+            if code in items or not isinstance(old, dict):
+                continue
+            stocks = old.get("stocks", {})
+            if not any(value is True for value in stocks.values()):
+                continue
+            url = old.get("official_url", "")
+            # Legacy states retained only the code, not the detail locator.
+            # Never reconstruct suffixes: earlier code EVE-398 redirected from _1 to _2.
+            if (urlsplit(url).hostname != urlsplit(BASE).hostname or
+                    not urlsplit(url).path.startswith("/item/detail/")):
+                unresolved.append(code)
+                continue
+            candidates[code] = {"code": code, "name": old.get("name", code),
+                                "url": url, "skus": list(stocks)}
+        if unresolved:
+            logger.info("历史 Evelyn 货号缺精确官方详情地址，待人工复核，未判下架: %s",
+                        ", ".join(sorted(unresolved)))
+        reconcile_delists(prev, final_state, live_keys=set(current), candidates=candidates,
+                          probe=probe_delisted, send_email=send_email, brand="evelyn",
+                          logger=logger)
     save_state(final_state)
 
     if is_baseline:

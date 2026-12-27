@@ -18,6 +18,8 @@ from urllib.error import URLError, HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from html import unescape
 from html.parser import HTMLParser
+from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
+from delist_html_evidence import fetch_evidence, evidence_kind
 
 CATEGORY_URLS = [
     "https://www.tokyokawaiilife.jp/fs/lizlisaadmin/c/all-items",
@@ -469,6 +471,13 @@ def check_product(url):
         logger.warning(f"抓取失败: {url} → {e}")
         return url, None
 
+def probe_delisted(candidate):
+    url = candidate["url"]
+    status, final, body = fetch_evidence(url, {"User-Agent": USER_AGENT,
+        "Accept-Language": "ja,en;q=0.9"})
+    return evidence_kind("lizlisa", url, status, final, body)
+
+
 def main():
     if "--test-notify" in sys.argv:
         notify_events([
@@ -482,6 +491,7 @@ def main():
     product_urls = discover_product_urls()
     if not product_urls:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
 
     # 分批扫描：每轮只扫一部分，从上次停下的位置继续
@@ -507,6 +517,9 @@ def main():
     # 重建检测：基于实际有 SKU 状态的商品数，而不是 _seen_urls
     products_with_skus = len([k for k in prev.keys() if not k.startswith("_")])
 
+    confirmed = confirmed_keys(prev)
+    seen_urls.update(confirmed)
+    live_keys = set()
     new_state = {}
     new_prices = {}
     events = []
@@ -521,6 +534,8 @@ def main():
                 if not info or not info.get("skus"):
                     continue
                 cur = observed_skus(info)
+                if cur:
+                    live_keys.add(url)
                 new_state[url], _ = merge_observations({}, cur, info["name"])
                 new_prices[url] = info.get("price_info", {})
                 seen_urls.add(url)
@@ -553,7 +568,13 @@ def main():
             cur = observed_skus(info)
             changes = []
             if cur:
-                new_state[url], changes = merge_observations(prev.get(url, {}), cur, info["name"])
+                live_keys.add(url)
+                prior = prev.get(url, {})
+                if url in confirmed:
+                    prior = dict(prior)
+                    prior["skus"] = dict(prior.get("skus", {}), **{k: True for k in cur})
+                    prior["purchase_controls_v2"] = sorted(set(prior.get("purchase_controls_v2", [])) | set(cur))
+                new_state[url], changes = merge_observations(prior, cur, info["name"])
             new_prices[url] = info.get("price_info", {})
             color_images = info.get("color_images", {})
             sku_colours = {sku["name"]: sku["colour"] for sku in info["skus"]}
@@ -594,7 +615,8 @@ def main():
     is_rebuilding = products_with_skus < len(all_urls)
     if is_rebuilding:
         logger.info(f"状态重建中，本轮不推送卖空/补货（已有 SKU 状态 {products_with_skus}/{len(all_urls)} 个商品）")
-        new_events = [e for e in events if e["type"] == "NEW"]
+        new_events = [e for e in events if e["type"] == "NEW" or
+                      (e["type"] == "RESTOCK" and e["url"] in confirmed)]
         if new_events:
             notify_events(new_events)
         else:
@@ -615,6 +637,31 @@ def main():
     merged_prices = dict(prev.get("_prices", {}))
     merged_prices.update(new_prices)
     final_state["_prices"] = merged_prices
+    if products_with_skus:
+        candidates = {}
+        unresolved = []
+        listed = set(all_urls)
+        for url, old in prev.items():
+            if url.startswith("_") or url in listed or not isinstance(old, dict):
+                continue
+            code = urlsplit(url).path.rsplit("/", 1)[-1]
+            if not re.fullmatch(r"\d+-\d+-\d+", code) or url != PRODUCT_URL_TEMPLATE.format(code):
+                continue
+            stocks = old.get("skus", {})
+            verified = set(old.get("purchase_controls_v2", []))
+            if not any(stocks.get(sku) is False for sku in verified):
+                # Old defaults cannot establish historical buyability.
+                if not verified and any(v is False for v in stocks.values()):
+                    unresolved.append(code)
+                continue
+            candidates[url] = {"code": code, "name": old.get("name", code),
+                               "url": url, "skus": [sku for sku in stocks if sku in verified]}
+        if unresolved:
+            logger.info("LIZ 历史旧控制未证明可购买，未纳入自动下架，待库存复核: %s",
+                        ", ".join(sorted(unresolved)))
+        reconcile_delists(prev, final_state, live_keys=live_keys, candidates=candidates,
+                          probe=probe_delisted, send_email=send_email,
+                          brand="lizlisa", logger=logger)
     save_state(final_state)
     logger.info(f"状态已保存（下一轮从第 {next_cursor} 个开始，已记录 {len(seen_urls)} 个商品）")
 

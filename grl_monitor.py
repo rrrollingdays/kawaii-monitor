@@ -15,6 +15,8 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
+from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
+from delist_html_evidence import fetch_evidence, evidence_kind
 
 BASE = "https://www.grail.bz"
 LIST_URL = BASE + "/disp/itemlist/?page={page}"
@@ -38,6 +40,7 @@ ENABLE_WECHAT = False     # 微信推送总开关（当前停用，改为 True �
 BARK_URL = os.environ.get("BARK_URL", "").rstrip("/")
 REQUEST_TIMEOUT = 25
 PAGE_DELAY = 1.5          # 翻页间隔（秒），礼貌抓取
+CATALOG_COMPLETE = False
 MAX_PAGES = 260           # 保险上限（9971/50≈200 页）
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 BASE_HEADERS = {
@@ -245,22 +248,31 @@ def parse_page(h):
 
 def discover_products():
     """翻页拉取全站商品"""
+    global CATALOG_COMPLETE
+    CATALOG_COMPLETE = False
     products = {}
     total_pages = None
+    expected_count = None
+    consistent = True
     page = 1
     while page <= MAX_PAGES:
         h = fetch_html(LIST_URL.format(page=page))
-        if total_pages is None:
-            mt = re.search(r'Total:(\d+)件\(PAGE\d+/(\d+)\)', h)
-            if mt:
-                total_pages = int(mt.group(2))
-                logger.info(f"全站 {mt.group(1)} 商品 / {total_pages} 页")
+        mt = re.search(r'Total:(\d+)件\(PAGE(\d+)/(\d+)\)', h)
+        if not mt:
+            consistent = False
+        elif total_pages is None:
+            expected_count, reported_page, total_pages = map(int, mt.groups())
+            consistent &= reported_page == page
+            logger.info(f"全站 {expected_count} 商品 / {total_pages} 页")
+        elif tuple(map(int, mt.groups())) != (expected_count, page, total_pages):
+            consistent = False
         batch = parse_page(h)
         for it in batch:
             products[it["code"]] = it
         if page % 20 == 0 or page == 1:
             logger.info(f"已抓到第 {page}/{total_pages or '?'} 页，累计 {len(products)} 商品")
         if total_pages and page >= total_pages:
+            CATALOG_COMPLETE = bool(consistent and batch and expected_count == len(products))
             break
         if not batch:
             logger.warning(f"第 {page} 页无商品，停止")
@@ -270,6 +282,49 @@ def discover_products():
     return products
 
 # ======================== 状态管理 ========================
+def style_code(code, info):
+    # The image folder identifies the true base model on official GRL detail
+    # (e.g. /goods/l/kz791/... -> [kz791]); raw item IDs include route suffixes.
+    match = re.search(r"/goods/[a-z]/([A-Za-z0-9]+)/", info.get("image", ""))
+    if not match:
+        return ""
+    style = match[1].lower()
+    return style if code.lower().startswith(style) else ""
+
+
+def candidate_styles(previous, current):
+    groups = {}
+    for code, old in previous.items():
+        if not isinstance(old, dict):
+            continue
+        style = style_code(code, old)
+        if not style:
+            continue
+        group = groups.setdefault(style, {"code": style, "name": old.get("name", style),
+            "url": PRODUCT_URL.format(code=code), "urls": [], "skus": [], "was_buyable": False})
+        group["urls"].append(PRODUCT_URL.format(code=code))
+        # Existing GRL monitor has style-level stock only; do not fabricate SKU colors/sizes.
+        group["skus"].append("历史商品页ID: " + code + "（原监控仅整款，无颜色/尺码数据）")
+        group["was_buyable"] |= type(old.get("soldout")) is int and old["soldout"] == 0
+    by_code = {code: style_code(code, item) for code, item in current.items()}
+    active = set(by_code.values())
+    unknown_codes = [code.lower() for code, style in by_code.items() if not style]
+    active.update(style for style in groups
+                  if any(code.startswith(style) for code in unknown_codes))
+    return {style: group for style, group in groups.items()
+            if style not in active and group["was_buyable"]}
+
+
+def probe_delisted(candidate):
+    # Only the exact prior route may be probed: /item/kz791/ returns 404
+    # even for a live product /item/kz7911119/. Base-code guesses are unsafe.
+    for url in candidate["urls"]:
+        status, final, body = fetch_evidence(url, BASE_HEADERS)
+        if evidence_kind("grl", url, status, final, body) != "DELISTED":
+            return "UNKNOWN"
+    return "DELISTED"
+
+
 def load_state():
     if os.path.exists(STATE_FILE):
         try:
@@ -300,15 +355,22 @@ def main():
         ])
         return
 
-    products = discover_products()
+    try:
+        products = discover_products()
+    except Exception:
+        logger.exception("商品目录读取失败，保留旧状态")
+        invalidate_round(load_state(), save_state)
+        return
     if not products:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
+        invalidate_round(load_state(), save_state)
         return
 
     prev = load_state()
     prev_codes = {k: v for k, v in prev.items() if not k.startswith("_") and isinstance(v, dict)}
     is_baseline = not prev_codes
 
+    confirmed = confirmed_keys(prev)
     events = []
     now = datetime.now().isoformat()
     current = {}
@@ -317,13 +379,18 @@ def main():
         url = PRODUCT_URL.format(code=code)
         current[code] = {"name": it["name"], "price": it["price"], "soldout": it["soldout"], "image": it["image"]}
         p = prev_codes.get(code)
+        recovered = style_code(code, it) in confirmed
         if p is None:
             if not is_baseline:
-                events.append({"type": "NEW", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "time": now})
-                logger.info(f"🆕 上新: {it['name']} ({code})")
+                if recovered:
+                    if not it["soldout"]:
+                        events.append({"type": "RESTOCK", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "time": now})
+                else:
+                    events.append({"type": "NEW", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "time": now})
+                    logger.info(f"🆕 上新: {it['name']} ({code})")
             continue
         # 卖空/补货
-        was_sold = bool(p.get("soldout", 0))
+        was_sold = recovered or bool(p.get("soldout", 0))
         now_sold = bool(it["soldout"])
         if now_sold and not was_sold:
             events.append({"type": "SOLD_OUT", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "time": now})
@@ -347,12 +414,49 @@ def main():
     logger.info(f"本轮扫描完成: {len(current)} 个商品, {len(events)} 个变化")
 
     # 未扫到的商品保留旧状态（避免分页抖动导致状态丢失）
-    final_state = {}
+    final_state = {k: v for k, v in prev.items() if k.startswith("_")}
     for code, info in current.items():
         final_state[code] = info
     for code, old in prev_codes.items():
         if code not in final_state:
             final_state[code] = old
+    if not is_baseline and CATALOG_COMPLETE:
+        live_styles = {style_code(code, item) for code, item in current.items()} - {""}
+        all_candidates = candidate_styles(prev_codes, current)
+        previous_live = set(prev.get("_grl_delist_catalog", []))
+        recent = (set(prev.get("_grl_delist_recent", [])) | (previous_live - live_styles)) - live_styles
+        final_state["_grl_delist_catalog"] = sorted(live_styles)
+        final_state["_grl_delist_recent"] = sorted(recent)
+        candidates = {key: all_candidates[key] for key in recent if key in all_candidates}
+        # Bound migration separately: only one historical absent style per
+        # healthy round and complete a genuine streak before rotating.
+        rows = prev.get("_delist", {}).get("records", {})
+        legacy = sorted(key for key in all_candidates if key not in recent
+                        and not (rows.get(key, {}).get("confirmed") and
+                                 not rows.get(key, {}).get("pending")))
+        cursor = prev.get("_grl_delist_legacy_cursor", "")
+        ongoing = [key for key in legacy if rows.get(key, {}).get("streak") or
+                   rows.get(key, {}).get("pending")]
+        if legacy and len(candidates) < 12:
+            key = ongoing[0] if ongoing else next((key for key in legacy if key > cursor), legacy[0])
+            candidates[key] = all_candidates[key]
+            final_state["_grl_delist_legacy_cursor"] = key
+        logger.info("GRL 下架历史待核: %s（每轮最多1个），近期缺失: %s",
+                    len(legacy), len(recent))
+        reconcile_delists(prev, final_state,
+                          live_keys=live_styles, candidates=candidates, probe=probe_delisted,
+                          send_email=send_email, brand="grl", logger=logger, max_probes=12)
+    elif is_baseline and CATALOG_COMPLETE:
+        final_state["_grl_delist_catalog"] = sorted(
+            {style_code(code, item) for code, item in current.items()} - {""})
+    elif not is_baseline:
+        # Incomplete pages may still positively identify a returned style;
+        # they may never increment any absence streak.
+        reconcile_delists(prev, final_state,
+                          live_keys={style_code(code, item) for code, item in current.items()} - {""},
+                          candidates={}, probe=probe_delisted, send_email=send_email,
+                          brand="grl", logger=logger, max_probes=0)
+        logger.warning("GRL 本轮分页数量未完整一致，暂停整款下架检查（普通库存事件不变）")
     save_state(final_state)
 
     if is_baseline:
