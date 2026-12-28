@@ -9051,10 +9051,19 @@
    }
   },
   "BLC1062412A0001": {
-   "name": "【3カラー今すぐお届け♡】Merry Quilted Shoulder Bag",
+   "name": "Merry Quilted Shoulder Bag",
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0001/?b=bellecharme",
    "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083697_1.jpg",
    "skus": {
+    "30160392": {
+     "variant": "アイボリー",
+     "size": "F",
+     "state": "OK",
+     "stock_hint": "在庫あり 1月下旬頃出荷予定",
+     "price": 9350,
+     "shipping": "1月下旬頃出荷予定",
+     "opens_at_jst": ""
+    },
     "30160395": {
      "variant": "ブラック",
      "size": "F",
@@ -9080,15 +9089,6 @@
      "stock_hint": "在庫あり 3月下旬頃出荷予定",
      "price": 9350,
      "shipping": "3月下旬頃出荷予定",
-     "opens_at_jst": ""
-    },
-    "30160392": {
-     "variant": "アイボリー",
-     "size": "F",
-     "state": "OUT",
-     "stock_hint": "在庫なし",
-     "price": 9350,
-     "shipping": "",
      "opens_at_jst": ""
     }
    }
@@ -9909,15 +9909,6 @@
      "shipping": "1月下旬頃出荷予定",
      "opens_at_jst": ""
     },
-    "30161314": {
-     "variant": "アイボリー",
-     "size": "F",
-     "state": "OK",
-     "stock_hint": "残り1点 レディースS, M 相当",
-     "price": 14850,
-     "shipping": "",
-     "opens_at_jst": ""
-    },
     "30161317": {
      "variant": "ブラック",
      "size": "F",
@@ -9934,6 +9925,15 @@
      "stock_hint": "在庫あり 1月下旬頃出荷予定 レディースS, M 相当",
      "price": 14850,
      "shipping": "1月下旬頃出荷予定",
+     "opens_at_jst": ""
+    },
+    "30161314": {
+     "variant": "アイボリー",
+     "size": "F",
+     "state": "OUT",
+     "stock_hint": "在庫なし レディースS, M 相当",
+     "price": 14850,
+     "shipping": "",
      "opens_at_jst": ""
     }
    }
@@ -13448,7 +13448,7 @@
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0002/?b=bellecharme"
   },
   "BLC1062412A0001": {
-   "name": "【3カラー今すぐお届け♡】Merry Quilted Shoulder Bag",
+   "name": "Merry Quilted Shoulder Bag",
    "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083697_1.jpg",
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0001/?b=bellecharme"
   },
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-28T03:05:49.135619+00:00",
+  "observed_at": "2026-12-28T03:41:04.178991+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 0,
+  "event_count": 2,
   "pending_count": 0
  }
 }
