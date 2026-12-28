@@ -7058,7 +7058,7 @@
      "variant": "ブラック",
      "size": "FREE",
      "state": "OK",
-     "stock_hint": "残りわずか レディースS, M 相当",
+     "stock_hint": "在庫あり レディースS, M 相当",
      "price": 8250,
      "shipping": "",
      "opens_at_jst": ""
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-28T05:32:02.907533+00:00",
+  "observed_at": "2026-12-28T06:10:31.412249+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 1,
+  "event_count": 0,
   "pending_count": 0
  }
 }
