@@ -9055,6 +9055,15 @@
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0001/?b=bellecharme",
    "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083696_1.jpg",
    "skus": {
+    "30160395": {
+     "variant": "ブラック",
+     "size": "F",
+     "state": "OK",
+     "stock_hint": "在庫あり 1月下旬頃出荷予定",
+     "price": 9350,
+     "shipping": "1月下旬頃出荷予定",
+     "opens_at_jst": ""
+    },
     "30160394": {
      "variant": "ブラウン",
      "size": "F",
@@ -9075,15 +9084,6 @@
     },
     "30160392": {
      "variant": "アイボリー",
-     "size": "F",
-     "state": "OUT",
-     "stock_hint": "在庫なし",
-     "price": 9350,
-     "shipping": "",
-     "opens_at_jst": ""
-    },
-    "30160395": {
-     "variant": "ブラック",
      "size": "F",
      "state": "OUT",
      "stock_hint": "在庫なし",
@@ -13679,7 +13679,7 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-28T01:51:14.060317+00:00",
+  "observed_at": "2026-12-28T02:30:23.857348+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
