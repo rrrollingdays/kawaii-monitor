@@ -7615,7 +7615,7 @@
      "variant": "ベージュ",
      "size": "F",
      "state": "OK",
-     "stock_hint": "在庫あり レディースS, M 相当",
+     "stock_hint": "残りわずか レディースS, M 相当",
      "price": 5313,
      "shipping": "",
      "opens_at_jst": ""
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-28T08:00:38.484435+00:00",
+  "observed_at": "2026-12-28T08:09:37.566369+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 1,
+  "event_count": 0,
   "pending_count": 0
  }
 }
