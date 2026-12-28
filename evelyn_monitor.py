@@ -3,7 +3,7 @@
 """
 evelyn (evelyn.tokyo.jp, 仅主牌 brand_id=1，不含 An MILLE/Rilly emulie) 卖空/补货/上新/折扣监控
 - 列表页 /item?brand_id=1&page=N 翻页拿全部卡片（卡片自带 data-ga_ec_goods_id=货号）
-- 详情页 /item/detail/{...}/ 解析品番 + 各色码×尺码库存: 在庫あり=有货, 在庫なし/SOLD=卖空
+- 详情页 item_stock 对应商品 ID + 日本网购 /apis/goods/stock.json 真实数量及销售标志；严禁使用占位库存文字
 - 按唯一货号(品番)抓详情页，避免重复；同品番多色一次拿全
 - brand_id=1 仅 evelyn 主牌，An MILLE(2)/Rilly emulie(3) 不监控
 - 邮件 + Bark 通知（微信停用，Gmail 不接收）
@@ -145,7 +145,8 @@ def _rows(events, price_col=False):
 
 def notify_events(events):
     if not events:
-        return
+        return []
+    failed = []
     by = {}
     for e in events:
         by.setdefault(e["type"], []).append(e)
@@ -156,35 +157,47 @@ def notify_events(events):
         subject = f"🆕 [evelyn] 上新: {ev[0]['product_name']}（货号{ev[0]['code']}）" if len(ev)==1 else f"🆕 [evelyn] {len(ev)} 个商品上新"
         title = f"[evelyn]上新:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[evelyn]{len(ev)}个上新"
         body = f'<html><body><h2 style="color:#e67e22;">🆕 [evelyn] 上新通知</h2><table style="border-collapse:collapse;">{_rows(ev)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[evelyn] 上新通知")); send_bark(title, _event_desp(ev, "[evelyn] 上新通知"))
+        if not send_email(subject, body):
+            failed.extend(ev)
+        send_wechat(title, _event_desp(ev, "[evelyn] 上新通知")); send_bark(title, _event_desp(ev, "[evelyn] 上新通知"))
     # 补货
     if by.get("RESTOCK"):
         ev = by["RESTOCK"]
         subject = f"📦 [evelyn] 补货: {ev[0]['product_name']}（货号{ev[0]['code']}） - {ev[0]['sku']}" if len(ev)==1 else f"📦 [evelyn] {len(ev)} 个SKU补货"
         title = f"[evelyn]补货:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[evelyn]{len(ev)}个SKU补货"
         body = f'<html><body><h2 style="color:#27ae60;">📦 [evelyn] 补货通知</h2><table style="border-collapse:collapse;">{_rows(ev)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[evelyn] 补货通知")); send_bark(title, _event_desp(ev, "[evelyn] 补货通知"))
+        if not send_email(subject, body):
+            failed.extend(ev)
+        send_wechat(title, _event_desp(ev, "[evelyn] 补货通知")); send_bark(title, _event_desp(ev, "[evelyn] 补货通知"))
     # 卖空
     if by.get("SOLD_OUT"):
         ev = by["SOLD_OUT"]
         subject = f"🚨 [evelyn] 卖空: {ev[0]['product_name']}（货号{ev[0]['code']}） - {ev[0]['sku']}" if len(ev)==1 else f"🚨 [evelyn] {len(ev)} 个SKU卖空"
         title = f"[evelyn]卖空:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[evelyn]{len(ev)}个SKU卖空"
         body = f'<html><body><h2 style="color:#e74c3c;">🚨 [evelyn] 卖空告警</h2><table style="border-collapse:collapse;">{_rows(ev)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[evelyn] 卖空告警")); send_bark(title, _event_desp(ev, "[evelyn] 卖空告警"))
+        if not send_email(subject, body):
+            failed.extend(ev)
+        send_wechat(title, _event_desp(ev, "[evelyn] 卖空告警")); send_bark(title, _event_desp(ev, "[evelyn] 卖空告警"))
     # 折扣
     if by.get("SALE"):
         ev = by["SALE"]
         subject = f"📉 [evelyn] 折扣: {ev[0]['product_name']}（货号{ev[0]['code']}） -{ev[0]['discount']}" if len(ev)==1 else f"📉 [evelyn] {len(ev)} 个商品折扣"
         title = f"[evelyn]折扣:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[evelyn]{len(ev)}个折扣"
         body = f'<html><body><h2 style="color:#c0392b;">📉 [evelyn] 折扣</h2><table style="border-collapse:collapse;">{_rows(ev, price_col=True)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[evelyn] 折扣")); send_bark(title, _event_desp(ev, "[evelyn] 折扣"))
+        if not send_email(subject, body):
+            failed.extend(ev)
+        send_wechat(title, _event_desp(ev, "[evelyn] 折扣")); send_bark(title, _event_desp(ev, "[evelyn] 折扣"))
     # 回调
     if by.get("PRICE_UP"):
         ev = by["PRICE_UP"]
         subject = f"📈 [evelyn] 回调: {ev[0]['product_name']}（货号{ev[0]['code']}） +{ev[0]['discount']}" if len(ev)==1 else f"📈 [evelyn] {len(ev)} 个商品回调"
         title = f"[evelyn]回调:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[evelyn]{len(ev)}个回调"
         body = f'<html><body><h2 style="color:#27ae60;">📈 [evelyn] 价格回调</h2><table style="border-collapse:collapse;">{_rows(ev, price_col=True)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[evelyn] 回调")); send_bark(title, _event_desp(ev, "[evelyn] 回调"))
+        if not send_email(subject, body):
+            failed.extend(ev)
+        send_wechat(title, _event_desp(ev, "[evelyn] 回调")); send_bark(title, _event_desp(ev, "[evelyn] 回调"))
+
+    return failed
 
 # ======================== 抓取与解析 ========================
 def fetch_html(url, retries=3, base_delay=4):
@@ -247,23 +260,77 @@ def discover_cards():
         time.sleep(PAGE_DELAY)
     return items
 
+def parse_item_stock(h):
+    """Official product data used by the browser's item_detail.js."""
+    m = re.search(r'\bconst\s+item_stock\s*=\s*(\{.*?\});', h, re.S)
+    if not m:
+        raise ValueError("missing item_stock")
+    # The public JS object contains trailing commas; strip them only outside strings.
+    raw = re.sub(r'"(?:\\.|[^"\\])*"|,\s*(?=[}\]])',
+                 lambda x: x.group(0) if x.group(0).startswith('"') else '',
+                 m.group(1))
+    obj = json.loads(raw)
+    if not isinstance(obj.get("colors"), list) or not obj["colors"]:
+        raise ValueError("empty item_stock colors")
+    return obj
+
+def parse_live_stocks(h, detail, fetch=fetch_html):
+    """Read the same Japan-store stock endpoint and sale flags as the official UI.
+    A missing/invalid response is UNKNOWN, never a positive or zero-stock guess.
+    """
+    st = re.search(r"\bvar\s+store_id\s*=\s*['\"](\d+)['\"]", h)
+    if not st or st.group(1) != "1":
+        raise ValueError("not Japanese store 1")
+    if not re.fullmatch(r"1_1_[A-Za-z0-9-]+_\d+", detail):
+        raise ValueError("invalid evelyn detail code")
+    obj = parse_item_stock(h)
+    api = BASE + "/apis/goods/stock.json?" + urlencode(
+        {"detail_disp_manage_code": detail, "store_id": "1"})
+    result = json.loads(fetch(api))
+    if result.get("status") != "success" or not isinstance(result.get("list"), list):
+        raise ValueError("stock API not successful")
+    lookup = {}
+    for row in result["list"]:
+        gid = str(row["goods_id"])
+        store = row.get("goods_store_stocks") or {}
+        v = (store.get("1") or {}).get("1")
+        if not isinstance(v, dict) or "stock" not in v:
+            continue
+        qty = v["stock"]
+        if isinstance(qty, bool) or not re.fullmatch(r"\d+", str(qty)):
+            raise ValueError("invalid real stock")
+        if gid in lookup:
+            raise ValueError("duplicate goods id")
+        lookup[gid] = int(qty)
+    stocks = {}
+    seen_ids = set()
+    for color in obj["colors"]:
+        cc = str(color.get("color_code", "")).strip()
+        if not cc or not isinstance(color.get("sizes"), list) or not color["sizes"]:
+            raise ValueError("invalid color or sizes")
+        for size in color["sizes"]:
+            gid = str(size.get("goods_id", ""))
+            sn = str(size.get("size_name", "")).strip()
+            selling, end = str(size.get("is_selling")), str(size.get("is_selling_end"))
+            if not gid or gid not in lookup or gid in seen_ids or not sn or selling not in ("","0","1") or end not in ("","0","1"):
+                raise ValueError("invalid or missing matched SKU stock/sale flags")
+            seen_ids.add(gid)
+            key = f"色{cc}-{sn}"
+            if key in stocks:
+                raise ValueError("duplicate color-size key")
+            stocks[key] = lookup[gid] > 0 and selling == "1" and end == "1"
+    if not stocks:
+        raise ValueError("empty real stocks")
+    return stocks
+
 def parse_detail(detail):
-    """解析详情页：品番 + 各色码×尺码库存。返回 (hinban, {色码-尺码: bool有货})"""
+    """Parse code and actual online color/size stock, not static placeholder text."""
     h = fetch_html(DETAIL_URL.format(gid=detail))
-    # 品番: <th>品番</th><td>EVE-440</td>
     m = re.search(r'<th>\s*品番\s*</th>\s*<td>([^<]+)</td>', h)
     hinban = m.group(1).strip() if m else ""
-    # 各色码块
-    stocks = {}
-    parts = re.split(r'<div class="color-box__content color_box_list" data-color_code="(\d+)"', h)
-    for i in range(1, len(parts), 2):
-        code = parts[i]
-        body = parts[i + 1][:6000]
-        sizes = re.findall(r'data-size_code="(\d+)"[^>]*>\s*<div class="color-box__size__val">([^<]+)</div>\s*<div class="color-box__size__stock">([^<]+)</div>', body)
-        for sc, sv, txt in sizes:
-            available = not ("在庫なし" in txt or "完売" in txt or "SOLD" in txt.upper())
-            stocks[f"色{code}-{sv.strip()}"] = available
-    return hinban, stocks
+    if not hinban or not detail.startswith("1_1_" + hinban + "_"):
+        raise ValueError("detail code mismatch")
+    return hinban, parse_live_stocks(h, detail)
 
 def probe_delisted(candidate):
     # Official detail route recorded by a previous successful exact code parse.
@@ -340,7 +407,11 @@ def main():
     current = {}
     events = []
     for i, (hinban, info) in enumerate(items.items()):
-        parsed_code, stocks = parse_detail(info["detail"])
+        try:
+            parsed_code, stocks = parse_detail(info["detail"])
+        except Exception as e:
+            logger.warning("实时库存无法核实，保留旧状态: %s (%s)", hinban, e)
+            time.sleep(DETAIL_DELAY); continue
         if parsed_code != hinban or not stocks:
             # 详情页无库存字段，跳过该品番，避免误判卖空
             logger.warning(f"无库存字段，跳过: {hinban} {info['name']}")
@@ -423,12 +494,36 @@ def main():
         reconcile_delists(prev, final_state, live_keys=set(current), candidates=candidates,
                           probe=probe_delisted, send_email=send_email, brand="evelyn",
                           logger=logger)
+    # Keep unsent, still-current events; do not retry stale sellouts/restocks.
+    waiting = []
+    ready = {}
+    for e in (prev.get("_pending_events", []) if not is_baseline else []):
+        if not isinstance(e, dict) or not e.get("code") or not e.get("type"):
+            continue
+        cur = current.get(e["code"])
+        if not cur:
+            waiting.append(e); continue
+        typ = e["type"]; sk = e.get("sku")
+        if typ == "SOLD_OUT" and cur["stocks"].get(sk) is not False:
+            continue
+        if typ == "RESTOCK" and cur["stocks"].get(sk) is not True:
+            continue
+        if typ in ("SALE", "PRICE_UP") and cur["price"] != e.get("new_price"):
+            continue
+        ready[(typ, e["code"], sk, e.get("new_price"))] = e
+    for e in events:
+        ready[(e["type"], e["code"], e.get("sku"), e.get("new_price"))] = e
+    to_send = list(ready.values())
+    final_state["_pending_events"] = waiting + to_send
     save_state(final_state)
 
     if is_baseline:
         logger.info(f"首轮基线建立完成: {len(current)} 个商品已记录，本轮不推送")
-    elif events:
-        notify_events(events)
+    elif to_send:
+        failed = notify_events(to_send)
+        final_state["_pending_events"] = waiting + failed
+        save_state(final_state)
+        logger.info("库存和价格邮件待重试: %d", len(final_state["_pending_events"]))
     else:
         logger.info("本轮无变化")
     logger.info(f"状态已保存（共 {len(final_state)-1} 个商品，已见 {len(seen)} 个）")
