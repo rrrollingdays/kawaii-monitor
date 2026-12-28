@@ -7405,7 +7405,7 @@
    }
   },
   "1162180010": {
-   "name": "【今すぐお届け♡/ギフトにもおすすめ】Crystal Logo Bracelet",
+   "name": "【SNSバズ/大好評のため再販♡】Crystal Logo Bracelet",
    "url": "https://www.palcloset.jp/display/item/1162180010/?b=bellecharme",
    "image": "https://contents.palcloset.jp/static/images/item/360/728792_3009374_1.jpg",
    "skus": {
@@ -9053,7 +9053,7 @@
   "BLC1062412A0001": {
    "name": "【3カラー今すぐお届け♡】Merry Quilted Shoulder Bag",
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0001/?b=bellecharme",
-   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083696_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083697_1.jpg",
    "skus": {
     "30160395": {
      "variant": "ブラック",
@@ -12958,7 +12958,7 @@
    "url": "https://www.palcloset.jp/display/item/1162180030/?b=bellecharme"
   },
   "1162180010": {
-   "name": "【今すぐお届け♡/ギフトにもおすすめ】Crystal Logo Bracelet",
+   "name": "【SNSバズ/大好評のため再販♡】Crystal Logo Bracelet",
    "image": "https://contents.palcloset.jp/static/images/item/360/728792_3009374_1.jpg",
    "url": "https://www.palcloset.jp/display/item/1162180010/?b=bellecharme"
   },
@@ -13449,7 +13449,7 @@
   },
   "BLC1062412A0001": {
    "name": "【3カラー今すぐお届け♡】Merry Quilted Shoulder Bag",
-   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083696_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/750432_3083697_1.jpg",
    "url": "https://www.palcloset.jp/display/item/BLC1062412A0001/?b=bellecharme"
   },
   "BLC1062409A0002": {
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-28T02:30:23.857348+00:00",
+  "observed_at": "2026-12-28T03:05:49.135619+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 1,
+  "event_count": 0,
   "pending_count": 0
  }
 }
