@@ -7129,7 +7129,7 @@
   "1162120020": {
    "name": "【今すぐお届け♡】Velour Quilted Ribbon Mini Tote",
    "url": "https://www.palcloset.jp/display/item/1162120020/?b=bellecharme",
-   "image": "https://contents.palcloset.jp/static/images/item/360/741876_3053208_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/741876_3053209_1.jpg",
    "skus": {
     "11621200202": {
      "variant": "ピンク",
@@ -8463,7 +8463,7 @@
      "variant": "アイボリー",
      "size": "F",
      "state": "OK",
-     "stock_hint": "残り1点 レディースS, M 相当",
+     "stock_hint": "残りわずか レディースS, M 相当",
      "price": 9240,
      "shipping": "",
      "opens_at_jst": ""
@@ -8602,7 +8602,7 @@
   "BLC1062405A0006": {
    "name": "【今すぐお届け♡】Merry BC Rib Knit",
    "url": "https://www.palcloset.jp/display/item/BLC1062405A0006/?b=bellecharme",
-   "image": "https://contents.palcloset.jp/static/images/item/360/752072_3088485_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/752072_3088482_1.jpg",
    "skus": {
     "30160760": {
      "variant": "オフホワイト",
@@ -8616,8 +8616,8 @@
     "30160763": {
      "variant": "ブラック",
      "size": "F",
-     "state": "OUT",
-     "stock_hint": "在庫なし",
+     "state": "OK",
+     "stock_hint": "残り1点",
      "price": 9350,
      "shipping": "",
      "opens_at_jst": ""
@@ -13174,7 +13174,7 @@
   },
   "1162120020": {
    "name": "【今すぐお届け♡】Velour Quilted Ribbon Mini Tote",
-   "image": "https://contents.palcloset.jp/static/images/item/360/741876_3053208_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/741876_3053209_1.jpg",
    "url": "https://www.palcloset.jp/display/item/1162120020/?b=bellecharme"
   },
   "1162120030": {
@@ -13479,7 +13479,7 @@
   },
   "BLC1062405A0006": {
    "name": "【今すぐお届け♡】Merry BC Rib Knit",
-   "image": "https://contents.palcloset.jp/static/images/item/360/752072_3088485_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/752072_3088482_1.jpg",
    "url": "https://www.palcloset.jp/display/item/BLC1062405A0006/?b=bellecharme"
   },
   "BLC1062409A0001": {
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-28T09:21:03.299531+00:00",
+  "observed_at": "2026-12-28T10:07:09.770985+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 2,
+  "event_count": 1,
   "pending_count": 0
  }
 }
