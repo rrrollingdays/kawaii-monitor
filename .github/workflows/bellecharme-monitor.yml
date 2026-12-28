@@ -23,6 +23,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        # A queued run may start after a previous run commits its state.
+        # Read the current main tip, not the stale triggering event SHA.
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
