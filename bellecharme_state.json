@@ -4731,7 +4731,7 @@
      "variant": "グレー",
      "size": "F",
      "state": "OK",
-     "stock_hint": "残りわずか レディースS, M 相当",
+     "stock_hint": "在庫あり レディースS, M 相当",
      "price": 5775,
      "shipping": "",
      "opens_at_jst": ""
@@ -7627,17 +7627,17 @@
    "url": "https://www.palcloset.jp/display/item/BLC1062301A0140/?b=bellecharme",
    "image": "https://contents.palcloset.jp/static/images/item/360/746905_3071515_1.jpg",
    "skus": {
-    "30157229": {
-     "variant": "オフホワイト",
+    "30157231": {
+     "variant": "ブラック",
      "size": "F",
-     "state": "OUT",
-     "stock_hint": "在庫なし レディースS, M 相当",
+     "state": "OK",
+     "stock_hint": "残り1点 レディースS, M 相当",
      "price": 4400,
      "shipping": "",
      "opens_at_jst": ""
     },
-    "30157231": {
-     "variant": "ブラック",
+    "30157229": {
+     "variant": "オフホワイト",
      "size": "F",
      "state": "OUT",
      "stock_hint": "在庫なし レディースS, M 相当",
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-28T07:25:33.852110+00:00",
+  "observed_at": "2026-12-28T08:00:38.484435+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 2,
+  "event_count": 1,
   "pending_count": 0
  }
 }
