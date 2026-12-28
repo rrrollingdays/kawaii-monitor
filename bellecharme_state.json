@@ -7131,20 +7131,20 @@
    "url": "https://www.palcloset.jp/display/item/1162120020/?b=bellecharme",
    "image": "https://contents.palcloset.jp/static/images/item/360/741876_3053208_1.jpg",
    "skus": {
-    "11621200201": {
-     "variant": "オフホワイト",
-     "size": "FREE",
-     "state": "OK",
-     "stock_hint": "残り1点",
-     "price": 9900,
-     "shipping": "",
-     "opens_at_jst": ""
-    },
     "11621200202": {
      "variant": "ピンク",
      "size": "FREE",
      "state": "OK",
      "stock_hint": "在庫あり",
+     "price": 9900,
+     "shipping": "",
+     "opens_at_jst": ""
+    },
+    "11621200201": {
+     "variant": "オフホワイト",
+     "size": "FREE",
+     "state": "OUT",
+     "stock_hint": "在庫なし",
      "price": 9900,
      "shipping": "",
      "opens_at_jst": ""
@@ -7615,7 +7615,7 @@
      "variant": "ベージュ",
      "size": "F",
      "state": "OK",
-     "stock_hint": "残りわずか レディースS, M 相当",
+     "stock_hint": "在庫あり レディースS, M 相当",
      "price": 5313,
      "shipping": "",
      "opens_at_jst": ""
@@ -8463,7 +8463,7 @@
      "variant": "アイボリー",
      "size": "F",
      "state": "OK",
-     "stock_hint": "残りわずか レディースS, M 相当",
+     "stock_hint": "残り1点 レディースS, M 相当",
      "price": 9240,
      "shipping": "",
      "opens_at_jst": ""
@@ -8616,8 +8616,8 @@
     "30160763": {
      "variant": "ブラック",
      "size": "F",
-     "state": "OK",
-     "stock_hint": "残り1点",
+     "state": "OUT",
+     "stock_hint": "在庫なし",
      "price": 9350,
      "shipping": "",
      "opens_at_jst": ""
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-28T08:46:12.142763+00:00",
+  "observed_at": "2026-12-28T09:21:03.299531+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 1,
+  "event_count": 2,
   "pending_count": 0
  }
 }
