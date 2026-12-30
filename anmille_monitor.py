@@ -273,7 +273,8 @@ def reconcile(prev,catalog,current,errors,absent=absent_confirmation):
             "last_catalog":sorted(catalog),"pending":waiting+list(ready.values())}, waiting, list(ready.values())
 
 def main():
-    if not EMAIL_TO.strip().lower().endswith("@qq.com") or resolve_recipients() != [EMAIL_TO.strip()]:
+    recipients=resolve_recipients()
+    if len(recipients)!=1 or not recipients[0].lower().endswith("@qq.com"):
         raise RuntimeError("AN MILLE requires existing approved QQ-only recipient configuration")
     if "--test-notify" in sys.argv:
         if not send_email("[an mille] 监控测试（非库存通知）","<p>AN MILLE 日本官网监控邮件通道测试。不是卖空、补货、上新或折扣，请勿更改库存。</p>"):
