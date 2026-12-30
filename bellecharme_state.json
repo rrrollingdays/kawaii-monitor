@@ -9879,7 +9879,7 @@
      "variant": "ブラック",
      "size": "F",
      "state": "OK",
-     "stock_hint": "在庫あり レディースS, M 相当",
+     "stock_hint": "残りわずか レディースS, M 相当",
      "price": 15400,
      "shipping": "",
      "opens_at_jst": ""
@@ -10843,8 +10843,8 @@
     "30162682": {
      "variant": "ブラック",
      "size": "M",
-     "state": "OUT",
-     "stock_hint": "在庫なし シューズ23.5cm 相当",
+     "state": "OK",
+     "stock_hint": "在庫あり シューズ23.5cm 相当",
      "price": 16500,
      "shipping": "",
      "opens_at_jst": ""
@@ -10861,8 +10861,8 @@
     "30162678": {
      "variant": "アイボリー",
      "size": "S",
-     "state": "OUT",
-     "stock_hint": "在庫なし シューズ22.5cm 相当",
+     "state": "OK",
+     "stock_hint": "残りわずか シューズ22.5cm 相当",
      "price": 16500,
      "shipping": "",
      "opens_at_jst": ""
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-30T03:35:15.609077+00:00",
+  "observed_at": "2026-12-30T11:19:59.383457+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 5,
+  "event_count": 2,
   "pending_count": 0
  }
 }
