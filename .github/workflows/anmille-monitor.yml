@@ -1,0 +1,58 @@
+name: AN MILLE Monitor
+
+on:
+  schedule:
+    - cron: '13,28,43,58 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_notify:
+        description: 'Send one non-inventory channel test after successful scan'
+        type: boolean
+        default: false
+
+concurrency:
+  group: anmille-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test AN MILLE parser and change detection
+        run: python -m unittest -v test_anmille_monitor.py
+      - name: Scan AN MILLE Japan
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          BARK_URL: ${{ secrets.BARK_URL }}
+          STATE_FILE: anmille_state.json
+        run: python anmille_monitor.py
+      - name: Save independent state
+        if: ${{ always() && !cancelled() }}
+        run: |
+          test -f anmille_state.json || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add anmille_state.json
+          git diff --staged --quiet && exit 0
+          git commit -m "update anmille state"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin main && exit 0
+            sleep 5
+          done
+          exit 1
+      - name: Send one channel test
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_notify == true }}
+        env:
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: python anmille_monitor.py --test-notify
