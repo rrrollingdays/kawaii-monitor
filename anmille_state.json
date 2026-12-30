@@ -11278,7 +11278,7 @@
  ],
  "pending": [],
  "summary": {
-  "at": "2026-12-30T22:24:08.771452+09:00",
+  "at": "2026-12-30T23:31:16.473172+09:00",
   "cards": 624,
   "catalog_products": 264,
   "parsed": 264,
@@ -11288,7 +11288,7 @@
   "out": 184,
   "upcoming": 5,
   "events": 0,
-  "baseline": true,
+  "baseline": false,
   "pending": 0
  }
 }
