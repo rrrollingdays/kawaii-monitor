@@ -19,7 +19,7 @@ from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalid
 from delist_html_evidence import fetch_evidence, evidence_kind
 from buyer_headless_adapters import grl_observe
 from public_buyer_chrome import PublicChrome, AccessRestricted
-from buyer_page_evidence import BUYABLE, SOLD_OUT, UNKNOWN, whole_product_status
+from buyer_page_evidence import BUYABLE, PREORDER, SOLD_OUT, UNKNOWN, whole_product_status
 
 BASE = "https://www.grail.bz"
 LIST_URL = BASE + "/disp/itemlist/?page={page}"
@@ -402,7 +402,7 @@ def main():
                 data=dict(old)
                 old_skus=dict(old.get("buyer_skus",{}));new_skus=dict(old_skus)
                 for colour,size,status,_ in obs["rows"]:
-                    if status not in (BUYABLE,SOLD_OUT):
+                    if status not in (BUYABLE,PREORDER,SOLD_OUT):
                         continue
                     label=colour+" / "+size
                     sold=status==SOLD_OUT
