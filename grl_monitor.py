@@ -18,7 +18,7 @@ from urllib.error import URLError, HTTPError
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from delist_html_evidence import fetch_evidence, evidence_kind
 from buyer_headless_adapters import grl_observe
-from public_buyer_chrome import PublicChrome, AccessRestricted
+from public_buyer_chrome import PublicChrome, PublicChromeBatch, TransportLost, AccessRestricted
 from buyer_page_evidence import BUYABLE, PREORDER, SOLD_OUT, UNKNOWN, whole_product_status
 
 BASE = "https://www.grail.bz"
@@ -395,19 +395,24 @@ def main():
         logger.warning("GRL无精确实际商品route，库存未知");return
     cursor=int(prev.get("_buyer_cursor",0))%len(routes)
     limit=max(1,min(150,int(os.environ.get("GRL_BUYER_BATCH","100"))))
+    if not prev.get("_buyer_transport_v2"):cursor=max(0,cursor-limit)
     batch=routes[cursor:cursor+limit]
+    processed=0
     live=set();restricted=False
     absent=set(prev.get("_buyer_absent_routes",[]))
     try:
-        with PublicChrome() as chrome:
+        with PublicChromeBatch(PublicChrome) as chrome:
             for route in batch:
                 item=final[route];style=style_code(route,item)
                 if not style:continue
-                try:obs=grl_observe(chrome,style,route)
+                try:obs=chrome.observe(grl_observe,style,route)
                 except AccessRestricted:
                     restricted=True;logger.warning("GRL官网访问限制，停止本轮库存读取");break
+                except TransportLost:
+                    restricted=True;logger.warning("GRL本地浏览器传输中断，停止本批");break
                 except Exception as exc:
-                    logger.warning("GRL购买控件读取未知: %s %s",style,exc);continue
+                    processed+=1;logger.warning("GRL购买控件读取未知: %s %s",style,exc);continue
+                processed+=1
                 if not obs.get("rows"):
                     if obs.get("page_status")==404: absent.add(route)
                     logger.warning("GRL实际买家页无可核规格: %s",style);continue
@@ -435,7 +440,8 @@ def main():
                 time.sleep(.75)
     except Exception as exc:
         restricted=True;logger.warning("GRL实际买家读取无法启动/继续，未知不动: %s",exc)
-    final["_buyer_cursor"]=(cursor+len(batch))%len(routes) if not restricted else cursor
+    final["_buyer_cursor"]=(cursor+processed)%len(routes)
+    final["_buyer_transport_v2"]=True
     final["_buyer_absent_routes"]=sorted(absent)
     if not baseline and CATALOG_COMPLETE and not restricted:
         catalogue_styles={style_code(route,item) for route,item in products.items()}-{""}

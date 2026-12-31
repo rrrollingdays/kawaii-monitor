@@ -19,7 +19,7 @@ from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from buyer_headless_adapters import rose_observe
-from public_buyer_chrome import PublicChrome, AccessRestricted
+from public_buyer_chrome import PublicChrome, PublicChromeBatch, TransportLost, AccessRestricted
 from buyer_page_evidence import BUYABLE, PREORDER, SOLD_OUT, UNKNOWN
 from html import escape
 
@@ -530,24 +530,25 @@ def scoped_buyer_observations(raw_products, previous, cursor):
     # brand at once. Unknown/out-of-batch SKUs retain their previous state.
     limit=max(1,min(150,int(os.environ.get("ROSE_BUYER_BATCH","100"))))
     batch=ordered[start:start+limit]
-    actual={};restricted=False
+    actual={};restricted=False;processed=0
     try:
-        with PublicChrome() as ch:
-            ch.cdp.call("Network.enable")
-            ch.cdp.call("Network.setBlockedURLs",{"urls":["*.jpg*","*.jpeg*","*.png*","*.webp*","*.gif*","*.mp4*","*.woff*"]})
+        with PublicChromeBatch(PublicChrome) as ch:
             for pid in batch:
                 code=routes[pid]
                 try:
-                    obs=rose_observe(ch,code,pid)
+                    obs=ch.observe(rose_observe,code,pid)
                     if obs.get("rows"):actual[pid]=obs
                 except AccessRestricted:
                     restricted=True;logger.warning("Rosé官网访问限制，暂停实际买家库存读取");break
+                except TransportLost:
+                    restricted=True;logger.warning("Rosé本地浏览器传输中断，停止本批");break
                 except Exception as exc:logger.warning("Rosé实际商品页未知 %s: %s",code,exc)
+                processed+=1
                 time.sleep(.8)
     except Exception as exc:
         restricted=True;logger.warning("Rosé实际买家浏览器无法继续，保留旧库存: %s",exc)
     logger.info("Rosé实际公开购买页范围=%s，本批=%s，已核=%s",len(ordered),len(batch),len(actual))
-    return actual,(start+len(batch))%len(ordered) if not restricted else start,restricted
+    return actual,(start+processed)%len(ordered),restricted
 
 
 def merge_actual_variants(old, observation, product_code):
@@ -625,7 +626,9 @@ def main():
     # 首轮运行（无任何历史状态）：只建基线，不推送任何通知
     is_baseline = not product_states
 
-    buyer_actual,buyer_cursor,buyer_restricted=scoped_buyer_observations(raw_products,product_states,prev.get("_buyer_cursor",0))
+    start_cursor=prev.get("_buyer_cursor",0)
+    if not prev.get("_buyer_transport_v2"):start_cursor=max(0,int(start_cursor)-max(1,min(150,int(os.environ.get("ROSE_BUYER_BATCH","100")))))
+    buyer_actual,buyer_cursor,buyer_restricted=scoped_buyer_observations(raw_products,product_states,start_cursor)
     current = {}
     events = []
     old_delisted = confirmed_keys(prev)
@@ -719,6 +722,7 @@ def main():
             logger.info(f"本轮未扫到，保留旧状态: {old.get('name', pid)}")
     final_state["_seen"] = sorted(seen)
     final_state["_buyer_cursor"] = buyer_cursor
+    final_state["_buyer_transport_v2"] = True
     if "--dry-run" in sys.argv:
         for event in events:
             logger.info("DRY RUN %s: %s", event["type"], stock_subject(event))
