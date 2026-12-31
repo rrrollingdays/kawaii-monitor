@@ -3,8 +3,8 @@
 """
 mycolor.jp HONEY MEW 卖空/补货/上新监控脚本
 - MyColor 平台，通过 productclass2 JSON 接口一次性获取全部商品
-- 每轮 1 个请求覆盖全部商品（颜色记录 × 全部尺码 SKU）
-- 通过 SKU 的 web_stock_quantity 判断是否卖空（<=0 为卖空）
+- 目录接口仅发现商品身份及 SKU 标签；绝不作为库存来源
+- 真实浏览器动态购买区域逐颜色、尺码读取实际可买/售罄，未知保留旧状态
 - 支持卖空通知 + 补货通知 + 上新通知
 - 邮件 + 微信双通道通知
 """
@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, quote, urlsplit
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
+from honeymew_rendered import scan_catalog as scan_rendered
 
 # ======================== 配置 ========================
 BASE_URL = "https://mycolor.jp/honeymew"
@@ -161,10 +162,9 @@ def parse_record(p):
             size = t.get("label", "") or t.get("name", "")
             break
         sku_name = f"{color} / {size}" if (color and size) else (color or size or s.get("ean", "?"))
-        stock = s.get("web_stock_quantity", 0)
-        if stock is None:
-            stock = 0
-        skus[sku_name] = (stock <= 0)
+        # Catalog SKU data is identity only, never inventory. Rendered page
+        # evidence is applied separately; UNKNOWN leaves previous stock alone.
+        skus[sku_name] = None
         try:
             sp = int(float(s.get("sell_price") or 0))
         except Exception:
@@ -254,63 +254,6 @@ def exact_product_record(rid):
     return "UNKNOWN", {}
 
 
-def public_root_unavailable(rid):
-    """Confirm only MyColor's exact, official customer-facing missing-product page.
-
-    The old productclass API can retain a valid 200 record after the customer
-    page is withdrawn.  Both a precise title and the rendered sold-out banner
-    are required; generic errors, redirects, throttling, and incomplete markup
-    are UNKNOWN.  A full healthy catalog with no matching style is required
-    by the caller's delist_candidates gate.
-    """
-    if not isinstance(rid, str) or not ROOT_UUID.fullmatch(rid):
-        return "UNKNOWN"
-    url = f"{BASE_URL}/item/{rid.lower()}"
-    req = Request(url, headers={"User-Agent": USER_AGENT,
-                               "Accept": "text/html,application/xhtml+xml",
-                               "Accept-Language": "ja,en;q=0.9",
-                               "Referer": BASE_URL + "/category_all"})
-    try:
-        with urlopen(req, timeout=REQUEST_TIMEOUT) as response:
-            actual, expected = urlsplit(response.geturl()), urlsplit(url)
-            if (response.status != 200 or actual.scheme != expected.scheme
-                    or actual.netloc != expected.netloc or actual.path != expected.path):
-                return "UNKNOWN"
-            page = response.read().decode("utf-8", errors="replace")
-    except (OSError, ValueError, AttributeError):
-        return "UNKNOWN"
-    title = re.search(r"<title\b[^>]*>(.*?)</title>", page, re.I | re.S)
-    if not title:
-        return "UNKNOWN"
-    message = title.group(1).strip().split("|", 1)[0].strip()
-    if message != "指定の商品が見つかりません":
-        return "UNKNOWN"
-    # Require the official missing-item image in actual markup, not a JS
-    # bundle reference or generic site-level error title.
-    if not re.search(r"<img\b[^>]*\bbanner-item-soldout\.[0-9a-f]+\.jpg", page, re.I):
-        return "UNKNOWN"
-    return "DELISTED"
-
-
-def probe_delist(candidate):
-    """Every known root link for the same real style must explicitly be gone."""
-    roots = candidate["roots"]
-    if not roots or len(roots) > 4:
-        return "UNKNOWN"
-    for rid in roots:
-        result, product = exact_product_record(rid)
-        if result == "LIVE":
-            if str(product.get("product_number") or "").strip().upper() != candidate["code"]:
-                return "UNKNOWN"
-            # A historical API record is not proof of a purchasable page.
-            # Only explicit exact-route public withdrawal counts; if the
-            # customer page is normal/ambiguous, preserve the existing SKU.
-            if public_root_unavailable(rid) != "DELISTED":
-                return "UNKNOWN"
-        elif result != "DELISTED":
-            return "UNKNOWN"
-    return "DELISTED"
-
 def delist_candidates(state, present_codes, present_ids):
     groups = {}
     for rid, old in state.items():
@@ -353,6 +296,69 @@ def migrate_missing_identity(prev, final_state, present_ids, budget=4):
     if unresolved:
         logger.warning("旧版缺真实款号/根商品链接的历史颜色=%s；逐轮补身份，不能直接发整款下架", unresolved)
 
+
+
+def make_render_specs(products, prev):
+    """Current official identities + the same bounded historical missing queue."""
+    specs = {}
+    for p in products:
+        meta = root_identity(p)
+        if not meta:
+            continue
+        info = parse_record(p)
+        color=info["color"]
+        if not color:
+            continue
+        sizes=[k[len(color)+3:] for k in info["skus"] if k.startswith(color+" / ")]
+        if not sizes or any(not s for s in sizes):
+            continue
+        root=meta["root_id"]
+        spec=specs.setdefault(root,{"code":meta["style_code"],"colors":{}})
+        if spec["code"]!=meta["style_code"]:
+            raise ValueError("catalog root identity conflict")
+        if color in spec["colors"] and spec["colors"][color]!=sizes:
+            raise ValueError("duplicate official color identity")
+        spec["colors"][color]=sizes
+    present_ids={p.get("shortid") for p in products}
+    present_codes={str(p.get("root_product_number") or "").strip().upper()
+                   for p in products if p.get("root_product_number")}
+    candidates=delist_candidates(prev,set(present_codes),present_ids)
+    old=prev.get("_delist",{}).get("records",{})
+    ranked=[(k,v,old.get(k,{})) for k,v in candidates.items()
+            if not old.get(k,{}).get("confirmed") or old.get(k,{}).get("pending")]
+    ranked.sort(key=lambda x:(0 if x[2].get("pending") else 1 if x[2].get("streak") else 2,
+                              x[2].get("last_round",0),x[0]))
+    for code,candidate,_ in ranked[:12]:
+        for root in candidate["roots"]:
+            specs.setdefault(root,{"code":code,"colors":{}})
+    return specs
+
+def rendered_delist_probe(candidate, rendered):
+    """Only the actual rendered missing page, never productclass/API existence."""
+    roots=candidate["roots"]
+    if not roots or len(roots)>4:
+        return "UNKNOWN"
+    observed=[rendered.get(root,{}) for root in roots]
+    if any(row.get("code")==candidate["code"] and row.get("page_state")=="LIVE"
+           for row in observed):
+        return "LIVE"
+    if all(row.get("code")==candidate["code"] and row.get("page_state")=="DELISTED"
+           for row in observed):
+        return "DELISTED"
+    return "UNKNOWN"
+
+def confirmed_stock(info, evidence):
+    """Explicit official upcoming is reservable per shop policy; UNKNOWN is never a stock change."""
+    if evidence.get("page_state")!="LIVE" or evidence.get("code")!=str(info["number"] or "").strip().upper():
+        return {}
+    out={}
+    for label in info["skus"]:
+        state=evidence.get("rows",{}).get(label)
+        if state in ("BUYABLE","PREORDER","UPCOMING"):
+            out[label]=False
+        elif state=="SOLD_OUT":
+            out[label]=True
+    return out
 
 # ======================== 通知 ========================
 def send_email(subject, body_html):
@@ -443,10 +449,12 @@ def notify_events(events):
         _notify_sale(sale_events)
     if priceup_events:
         _notify_priceup(priceup_events)
+    delivered = {}
     if soldout_events:
-        _notify_soldout(soldout_events)
+        delivered["SOLD_OUT"] = (_notify_soldout(soldout_events) is True)
     if restock_events:
-        _notify_restock(restock_events)
+        delivered["RESTOCK"] = (_notify_restock(restock_events) is True)
+    return delivered
 
 def _notify_sale(events):
     if len(events) == 1:
@@ -513,9 +521,10 @@ def _notify_soldout(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent
 
 def _notify_restock(events):
     if len(events) == 1:
@@ -536,9 +545,10 @@ def _notify_restock(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent
 
 def _notify_new(events):
     if len(events) == 1:
@@ -590,7 +600,7 @@ def main():
         ])
         return
 
-    # 一次拿全部商品（含全部 SKU 库存状态）
+    # 目录只用于商品身份和价格；库存须实际渲染核验。
     try:
         products = fetch_all_products()
     except Exception as e:
@@ -603,6 +613,22 @@ def main():
         return
 
     prev = load_state()
+    try:
+        specs=make_render_specs(products,prev)
+        if not specs:
+            raise ValueError("no exact official product roots")
+        rendered=scan_rendered(specs,workers=4,budget=690)
+    except Exception as exc:
+        logger.warning("真实买家页面扫描失败: %s；保持旧状态，不发库存通知",exc)
+        invalidate_round(prev,save_state)
+        return
+    known=sum(sum(s in ("BUYABLE","PREORDER","SOLD_OUT","UPCOMING") for s in p.get("rows",{}).values())
+              for p in rendered.values() if p.get("page_state")=="LIVE")
+    if not known and not any(p.get("page_state")=="DELISTED" for p in rendered.values()):
+        logger.warning("本轮实际页面无明确证据，保留所有旧状态")
+        invalidate_round(prev,save_state)
+        return
+    logger.info("真实浏览器明确证据SKU=%s；未确认SKU原库存保持，不从目录接口回填",known)
 
     # 上新检测：维护一个独立的"已见过商品"集合
     seen_ids = set(prev.get("_seen_ids", []))
@@ -625,9 +651,12 @@ def main():
     events = []
     old_delisted = confirmed_keys(prev)
     live_codes = set()
+    # Explicit buyer-page withdrawal beats stale catalog identity. Unknown
+    # roots remain present for delist-candidate filtering (cannot imply absence).
+    non_missing=[p for p in products if rendered.get(root_identity(p).get("root_id"),{}).get("page_state")!="DELISTED"]
     present_codes = {str(p.get("root_product_number") or "").strip().upper()
-                     for p in products if p.get("root_product_number")}
-    present_ids = {p.get("shortid") for p in products}
+                     for p in non_missing if p.get("root_product_number")}
+    present_ids = {p.get("shortid") for p in non_missing}
 
     for p in products:
         rid = p.get("shortid", "")
@@ -638,12 +667,20 @@ def main():
             continue
         meta = root_identity(p)
         style_code = meta.get("style_code")
+        evidence=rendered.get(meta.get("root_id"),{})
+        if evidence.get("page_state")!="LIVE" or evidence.get("code")!=style_code:
+            continue
+        known_rendered={label:status for label,status in evidence.get("rows",{}).items() if label in info["skus"]
+                        and status in ("BUYABLE","PREORDER","SOLD_OUT","UPCOMING")}
+        if not known_rendered:
+            continue
         if style_code:
             live_codes.add(style_code)
+        verified=confirmed_stock(info,evidence)
         old_skus = prev.get(rid, {}).get("skus", {})
         if style_code in old_delisted:
             old_skus = {label: True for label in old_skus}
-        new_state[rid] = {"name": info["name"], "skus": {**old_skus, **info["skus"]}, **meta}
+        new_state[rid] = {"name": info["name"], "skus": {**old_skus, **verified}, **meta}
         # Preserve verified metadata if this response temporarily lacks it.
         if not meta and prev.get(rid, {}).get("style_code"):
             for field in ("style_code", "root_id", "root_url"):
@@ -667,14 +704,18 @@ def main():
         else:
             # ===== 卖空/补货对比（颜色×尺码级）=====
             prev_skus = prev.get(rid, {}).get("skus", {})
-            for sn, so in info["skus"].items():
-                was = True if recovering else prev_skus.get(sn, False)
+            for sn, so in verified.items():
+                was = True if recovering else prev_skus.get(sn)
+                if type(was) is not bool:
+                    # First conclusive observation establishes a baseline.
+                    # Never infer that an unobserved previous size was available.
+                    continue
                 sku_image = info["sku_images"].get(sn, "") or info["main_image"]
                 if so and not was:
-                    events.append({"type": "SOLD_OUT", "product_name": info["name"], "sku": sn, "number": info["number"], "url": info["url"], "image": sku_image, "time": datetime.now().isoformat()})
+                    events.append({"type": "SOLD_OUT", "_record_id": rid, "_previous_stock": was, "product_name": info["name"], "sku": sn, "number": info["number"], "url": info["url"], "image": sku_image, "time": datetime.now().isoformat()})
                     logger.info(f"🚨 卖空: {info['name']} - {sn}")
                 elif not so and was:
-                    events.append({"type": "RESTOCK", "product_name": info["name"], "sku": sn, "number": info["number"], "url": info["url"], "image": sku_image, "time": datetime.now().isoformat()})
+                    events.append({"type": "RESTOCK", "_record_id": rid, "_previous_stock": was, "product_name": info["name"], "sku": sn, "number": info["number"], "url": info["url"], "image": sku_image, "time": datetime.now().isoformat()})
                     logger.info(f"📦 补货: {info['name']} - {sn}")
 
         # ===== 折扣检测（新商品本轮只记录价格，次轮起对比）=====
@@ -706,7 +747,17 @@ def main():
     if first_run:
         logger.info(f"基线建立完成: {len(new_state)} 条颜色记录已记录，下一轮开始正常监控")
     elif events:
-        notify_events(events)
+        delivered = notify_events(events) or {}
+        # Failed ordinary stock email leaves only those exact SKU comparison
+        # values unchanged, so the next conclusive rendered observation
+        # retries the alert; UNKNOWN cannot consume or reverse it.
+        for event in events:
+            kind=event["type"]
+            if kind not in ("SOLD_OUT","RESTOCK") or delivered.get(kind) is True:
+                continue
+            rid, label=event["_record_id"], event["sku"]
+            new_state[rid]["skus"][label]=event["_previous_stock"]
+            logger.warning("库存邮件未确认成功，保留待重试 SKU=%s",label)
     else:
         logger.info("本轮无变化")
 
@@ -719,7 +770,7 @@ def main():
         migrate_missing_identity(prev, final_state, present_ids)
         candidates = delist_candidates(final_state, present_codes, present_ids)
         reconcile_delists(prev, final_state, live_keys=live_codes, candidates=candidates,
-                          probe=probe_delist, send_email=send_email, brand="honeymew",
+                          probe=lambda candidate:rendered_delist_probe(candidate,rendered), send_email=send_email, brand="honeymew",
                           logger=logger, max_probes=12)
         # A confirmed entire-style withdrawal invalidated every old color's stock.
         # When one color returns, keep other exact historical SKUs but make their
