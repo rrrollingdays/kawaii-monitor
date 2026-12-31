@@ -40,6 +40,7 @@ class CDP:
         fin=bool(h[0]&0x80);op=h[0]&15;length=h[1]&127
         if length==126:length=struct.unpack('!H',self.file.read(2))[0]
         if length==127:length=struct.unpack('!Q',self.file.read(8))[0]
+        if length > 32*1024*1024:raise RuntimeError('oversized local CDP frame; abort buyer read')
         mask=self.file.read(4) if h[1]&128 else None;data=self.file.read(length)
         if len(data)!=length:raise EOFError('truncated CDP data')
         if mask:data=bytes(v^mask[i%4] for i,v in enumerate(data))
@@ -71,41 +72,81 @@ class CDP:
 
 class PublicChrome:
     def __init__(self,chrome=None):
-        self.chrome=chrome or os.environ.get('PUBLIC_CHROME') or shutil.which('chromium') or shutil.which('google-chrome') or '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+        explicit=chrome or os.environ.get("PUBLIC_CHROME")
+        names=[explicit] if explicit else [
+            shutil.which("google-chrome-stable"),shutil.which("google-chrome"),
+            "/opt/google/chrome/chrome",shutil.which("chromium"),shutil.which("chromium-browser"),
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+        self.candidates=list(dict.fromkeys(p for p in names if p and os.path.isfile(p) and os.access(p,os.X_OK)))
+        self.proc=None;self.dir=None;self.err=None;self.cdp=None
+
     def __enter__(self):
-        self.dir=tempfile.TemporaryDirectory(prefix='buyer-audit-headless-',ignore_cleanup_errors=True)
-        self.proc=subprocess.Popen([self.chrome,'--headless=new','--no-first-run','--no-default-browser-check',
-            '--disable-extensions','--disable-background-networking','--disable-gpu','--window-size=1440,900',
-            '--remote-debugging-address=127.0.0.1','--remote-debugging-port=0',
-            '--user-data-dir='+self.dir.name,'about:blank'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-        try:
-            path=os.path.join(self.dir.name,'DevToolsActivePort')
-            for _ in range(100):
-                if os.path.isfile(path):break
-                if self.proc.poll() is not None:raise RuntimeError('headless Chrome could not launch')
-                time.sleep(.1)
-            with open(path) as f:p=int(f.readline().strip())
-            with urlopen(f'http://127.0.0.1:{p}/json/list',timeout=5) as r:pages=json.load(r)
-            tab=next(x for x in pages if x.get('type')=='page')
-            self.cdp=CDP(tab['webSocketDebuggerUrl'])
-            self.cdp.call('Page.enable')
-            self.cdp.call('Emulation.setDeviceMetricsOverride',{'width':1440,'height':900,'deviceScaleFactor':1,'mobile':False})
-            return self
-        except Exception:
-            self.__exit__(None,None,None);raise
+        if not self.candidates:
+            raise RuntimeError("No installed Chrome/Chromium executable found")
+        errors=[]
+        for binary in self.candidates:
+            self.dir=tempfile.TemporaryDirectory(prefix="buyer-audit-headless-",ignore_cleanup_errors=True)
+            errpath=os.path.join(self.dir.name,"browser-stderr.log")
+            self.err=open(errpath,"wb")
+            # Keep mail passwords and other workflow secrets out of browser
+            # subprocess environment. An isolated profile and sandbox remain.
+            env={k:os.environ[k] for k in ("PATH","LANG","LC_ALL","LC_CTYPE","TMPDIR","TMP","TEMP") if k in os.environ}
+            env["HOME"]=self.dir.name
+            env["XDG_CONFIG_HOME"]=self.dir.name
+            try:
+                self.proc=subprocess.Popen([binary,"--headless","--no-first-run","--no-default-browser-check",
+                    "--disable-extensions","--disable-background-networking","--disable-gpu","--disable-dev-shm-usage",
+                    "--window-size=1440,900","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0",
+                    "--user-data-dir="+self.dir.name,"about:blank"],
+                    stdout=subprocess.DEVNULL,stderr=self.err,start_new_session=True,env=env)
+                path=os.path.join(self.dir.name,"DevToolsActivePort")
+                for _ in range(150):
+                    if os.path.isfile(path):break
+                    if self.proc.poll() is not None:raise RuntimeError("browser exited "+str(self.proc.returncode))
+                    time.sleep(.1)
+                if not os.path.isfile(path):raise RuntimeError("no local DevTools port")
+                with open(path) as f:p=int(f.readline().strip())
+                with urlopen(f"http://127.0.0.1:{p}/json/list",timeout=5) as r:pages=json.load(r)
+                tab=next(x for x in pages if x.get("type")=="page")
+                self.cdp=CDP(tab["webSocketDebuggerUrl"])
+                self.cdp.call("Page.enable")
+                self.cdp.call("Emulation.setDeviceMetricsOverride",{"width":1440,"height":900,"deviceScaleFactor":1,"mobile":False})
+                return self
+            except Exception as exc:
+                try:
+                    self.err.flush()
+                    with open(errpath,"rb") as f:
+                        detail=f.read()[-1600:].decode("utf-8",errors="replace")
+                    # No account/profile or workflow credentials were passed
+                    # to the browser; bounded startup diagnostics only.
+                    detail=detail.replace(self.dir.name,"<temporary-profile>")
+                except OSError:detail=""
+                errors.append(os.path.basename(binary)+": "+str(exc)+" "+detail)
+                self.__exit__(None,None,None)
+        raise RuntimeError("Installed headless browser startup failed: "+" | ".join(errors)[-2500:])
+
     def __exit__(self,*_):
         try:
-            if hasattr(self,'cdp'):self.cdp.close()
+            if self.cdp is not None:
+                try:self.cdp.close()
+                except Exception:pass
         finally:
-            try:os.killpg(self.proc.pid,signal.SIGTERM)
-            except ProcessLookupError:pass
-            try:self.proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:os.killpg(self.proc.pid,signal.SIGKILL)
+            self.cdp=None
+            if self.proc is not None:
+                try:os.killpg(self.proc.pid,signal.SIGTERM)
                 except ProcessLookupError:pass
-                self.proc.wait()
+                try:self.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:os.killpg(self.proc.pid,signal.SIGKILL)
+                    except ProcessLookupError:pass
+                    self.proc.wait()
+                self.proc=None
+            if self.err is not None:
+                self.err.close();self.err=None
             time.sleep(.4)
-            self.dir.cleanup()
+            if self.dir is not None:
+                self.dir.cleanup();self.dir=None
+
     def get(self,url,timeout=25):
         if not url.startswith('https://'):raise ValueError('public HTTPS only')
         result=self.cdp.call('Page.navigate',{'url':url})
