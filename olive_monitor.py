@@ -134,28 +134,35 @@ def parse_list_page(html):
         goods.setdefault(gid, {"name": name, "image": img, "url": f"{BASE_URL}/display/item/{gid}/?b={BRAND}"})
     return list(goods.values())
 
+class CatalogIncomplete(ValueError):
+    """Catalog shape/coverage is incomplete; access errors remain separate."""
+
+
 def fetch_list_goods():
     def read_catalog(url, max_pages, require_total=True):
         out={}; cards=0; first_total=None; expected_last=None
         for page in range(1,max_pages+1):
             source=fetch_url_with_retry(f"{url}&p={page}")
-            goods, n, total, last=parse_catalog_cards(source,page,"OLIVE des OLIVE")
+            try:
+                goods, n, total, last=parse_catalog_cards(source,page,"OLIVE des OLIVE")
+            except ValueError as e:
+                raise CatalogIncomplete(str(e)) from e
             if require_total and total is None:
-                raise ValueError("目录总数缺失")
+                raise CatalogIncomplete("目录总数缺失")
             if page==1:
                 first_total=total
                 expected_last=last
             elif total!=first_total or last!=expected_last:
-                raise ValueError("目录分页/总数发生波动")
+                raise CatalogIncomplete("目录分页/总数发生波动")
             cards+=n
             for gid,info in goods.items():
                 out.setdefault(gid,{**info,"url":f"{BASE_URL}/display/item/{gid}/?b={BRAND}"})
             if page==last:
                 if first_total is not None and cards!=first_total:
-                    raise ValueError("目录卡片数量不完整")
+                    raise CatalogIncomplete("目录卡片数量不完整")
                 return out
             time.sleep(LIST_PAGE_DELAY)
-        raise ValueError("目录分页上限，不采用残缺结果")
+        raise CatalogIncomplete("目录分页上限，不采用残缺结果")
     out=read_catalog(LIST_URL,MAX_PAGES)
     # Doll mim uses a distinct official section within PAL's underlying OLIVE seller code.
     doll=read_catalog(f"{BASE_URL}/display/display/?mode=zSearch&section_cd=dollmim1st&stock=0&g=1&type=01",MAX_PAGES,require_total=False)
@@ -452,19 +459,30 @@ def main():
         ])
         return
 
-    # ===== 第 1 步：列表页发现商品集合 =====
+    # ===== 第 1 步：发现目录。目录不完整不能推断新货号/整款下架；旧SKU购买页是独立证据。 =====
+    prev = load_state()
+    catalog_complete = True
     try:
         list_goods = fetch_list_goods()
-    except Exception as e:
-        logger.warning(f"列表页抓取失败: {e}，本轮作废，保留旧状态")
-        invalidate_round(load_state(), save_state)
+        if len(list_goods) < 10:
+            raise CatalogIncomplete(f"目录仅 {len(list_goods)} 商品")
+    except ScanBlocked as e:
+        logger.warning("官网访问受阻，本轮停止，保留旧状态")
+        invalidate_round(prev, save_state)
         return
-    if len(list_goods) < 10:
-        logger.warning(f"列表仅 {len(list_goods)} 商品，数据异常，本轮作废")
-        invalidate_round(load_state(), save_state)
+    except CatalogIncomplete as e:
+        catalog_complete = False
+        list_goods = {}
+        if not prev.get("_goods"):
+            logger.warning(f"初始目录无完整证据: {e}，无法建立基线")
+            invalidate_round(prev, save_state)
+            return
+        logger.warning(f"目录安全闸未通过: {e}；只核对已知历史SKU，禁止本轮新增及下架推断")
+    except Exception as e:
+        logger.warning(f"官方目录请求失败: {e}，本轮作废，保留旧状态")
+        invalidate_round(prev, save_state)
         return
 
-    prev = load_state()
     prev_goods = prev.get("_goods", {})           # {gid: {"name","image","url","skus":{}}}
     seen_goods = set(prev.get("_seen_goods", list(prev_goods.keys())))
     # Legacy _fail_count mixed network/parse errors; never migrate as evidence.
@@ -486,7 +504,8 @@ def main():
                                   else 1 if prior_records.get(gid, {}).get("streak") else 2,
                                   prior_records.get(gid, {}).get("last_round", 0), gid))
     # Current catalog still fully monitored; bounded additional historical candidates.
-    targets = sorted(set(list_goods.keys()) | set(seen_goods) | set(prev_goods))
+    targets = (sorted(set(list_goods) | set(seen_goods) | set(prev_goods))
+               if catalog_complete else sorted(prev_goods))
     first_run = len(prev_goods) == 0
     logger.info(f"{'首次运行' if first_run else 'olive v2 启动'}: 本轮体检 {len(targets)} 个商品 (列表发现 {len(list_goods)})")
 
@@ -507,9 +526,9 @@ def main():
             logger.warning("真实购买页验证受阻，停止本轮；不发通知、不改库存")
             return
         if ok is not True:
-            observed[gid] = "DELISTED" if ok == "DELISTED" and gid not in list_goods else "UNKNOWN"
+            observed[gid] = "DELISTED" if catalog_complete and ok == "DELISTED" and gid not in list_goods else "UNKNOWN"
             failed += 1
-            if ok != "DELISTED":
+            if observed[gid] != "DELISTED":
                 transient += 1
                 consec_fail += 1
                 if consec_fail >= 3:
@@ -519,6 +538,17 @@ def main():
             time.sleep(ITEM_DELAY)
             continue
 
+        if not catalog_complete:
+            # New SKU identity must wait for a complete discovery round; do not
+            # silently fold it into the previous baseline or emit a NEW email.
+            historical = prev_goods[gid].get("skus", {})
+            skus = {sid: row for sid, row in skus.items() if sid in historical}
+            if not skus:
+                observed[gid] = "UNKNOWN"
+                failed += 1
+                transient += 1
+                time.sleep(ITEM_DELAY)
+                continue
         consec_fail = 0
         observed[gid] = "LIVE"
         if goods_price:
@@ -606,18 +636,29 @@ def main():
     live_keys = {gid for gid, status in observed.items() if status == "LIVE"}
     # Candidate probe only reuses this round's exact detail evidence. Missing
     # catalog rows without a bounded actual probe must not count.
-    absent = {gid: candidate for gid, candidate in candidates.items()
-              if gid in observed and gid not in live_keys}
+    absent = ({gid: candidate for gid, candidate in candidates.items()
+               if gid in observed and gid not in live_keys}
+              if catalog_complete else {})
+    # Empty candidates on bad directory resets all unconfirmed streaks, sends
+    # no delisting mail, and still lets positively recovered exact pages clear
+    # previous confirmed tombstones.
     reconcile_delists(prev, final_state, live_keys=live_keys, candidates=absent,
                       probe=lambda candidate: observed.get(candidate["code"], "UNKNOWN"),
                       send_email=send_email, brand="olive", logger=logger,
                       max_probes=max(DELIST_PROBE_LIMIT,len(absent)))
+    final_state["_last_coverage"] = {
+        "observed_at":datetime.now(timezone.utc).isoformat(), "catalog_complete":catalog_complete,
+        "catalog_products":len(list_goods), "target_products":len(targets),
+        "live_products":len(live_keys), "unknown_products":sum(v=="UNKNOWN" for v in observed.values()),
+        "explicit_unavailable_products":sum(v=="DELISTED" for v in observed.values()),
+        "event_count":len(events)
+    }
     final_state["_pending_events"] = prev.get("_pending_events", []) + events
     save_state(final_state)
     if not first_run:
         final_state["_pending_events"] = notify_events(final_state["_pending_events"])
         save_state(final_state)
-    logger.info(f"状态已保存（{len(seen_goods)} 个商品）")
+    logger.info(f"状态已保存（{len(seen_goods)} 个商品）; 覆盖={json.dumps(final_state['_last_coverage'], ensure_ascii=False)}; 待发={len(final_state['_pending_events'])}")
 
     destination = os.environ.get("OLIVE_STOCK_UPDATES_CSV")
     if destination and not first_run:
