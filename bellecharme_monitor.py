@@ -13,7 +13,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
-from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser
+from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards
 from html import unescape
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
@@ -81,42 +81,15 @@ def same_japan_item(requested, final):
             and a.path.startswith("/display/item/") and a.path == b.path)
 
 def fetch_url(url):
-    # 优先 curl_cffi：模拟 Chrome 124 的 TLS/JA3 指纹，防范按客户端指纹的反爬（当前虽是改版误判，保留作纵深防御）
-    if HAS_CURL_CFFI:
-        r = _creq.get(url, impersonate="chrome124", timeout=REQUEST_TIMEOUT,
-                      headers={"Accept-Language": "ja,en;q=0.9",
-                               "Accept": "text/html,application/xhtml+xml,*/*"})
-        if r.status_code >= 400:
-            # PAL 明确下架页实测返回 404，不能把所有 404 都当成下架。
-            if r.status_code in (404, 410) and same_japan_item(url, str(r.url)) and explicit_unavailable(r.text):
-                return r.text
-            raise HTTPError(url, r.status_code, f"HTTP {r.status_code}", None, None)
-        if explicit_unavailable(r.text) and not same_japan_item(url, str(r.url)):
-            raise ValueError("非原商品详情页，不采用下架提示")
-        return r.text
-    # 兜底：本机无 curl_cffi 时走 urllib
-    req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-        "Accept-Language": "ja,en;q=0.9",
-        "Accept": "text/html,*/*"
-    })
-    try:
-        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            if explicit_unavailable(body) and not same_japan_item(url, resp.geturl()):
-                raise ValueError("非原商品详情页，不采用下架提示")
-            return body
-    except HTTPError as e:
-        if e.code in (404, 410) and same_japan_item(url, e.geturl()):
-            body = e.read().decode("utf-8", errors="replace")
-            if explicit_unavailable(body):
-                return body
-        raise
+    # Normal public official HTML only; no impersonation, stock API or alternate on challenge.
+    return fetch_public_html(url, REQUEST_TIMEOUT)
 
 def fetch_url_with_retry(url, retries=3, base_delay=2):
     for attempt in range(1, retries + 1):
         try:
             return fetch_url(url)
+        except ScanBlocked:
+            raise
         except HTTPError as e:
             if e.code in (429, 503) and attempt < retries:
                 delay = base_delay * (2 ** (attempt - 1))
