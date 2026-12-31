@@ -140,7 +140,7 @@ def rose_observe(ch,code,pid):
         sizes=q.get('sizes') or []
         if not sizes:
             st,why=rose_class(q,pid,cv,None)
-            rows.append([label(col),None,st,why,q.get('sku','')]);continue
+            rows.append([label(col),None,st,why,q.get('sku',''),q.get('variant','')]);continue
         for si in sizes:
             sv=si.get('value')
             if not sv:continue
@@ -151,5 +151,5 @@ def rose_observe(ch,code,pid):
                 rows.append([label(col),label(si),m.SOLD_OUT,'visible disabled sold-out size control',''])
                 continue
             st,why=rose_class(q2,pid,cv,sv)
-            rows.append([label(col),label(si),st,why,q2.get('sku','')])
+            rows.append([label(col),label(si),st,why,q2.get('sku',''),q2.get('variant','')])
     return {'code':code,'pid':pid,'rows':rows,'whole':m.whole_product_status([r[2] for r in rows])}
