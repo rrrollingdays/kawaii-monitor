@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 from shopify_buyer_page import (Observation, reconcile_rendered_delists, select_render_targets,
-    deliver_verified_pending, notification_key)
+    deliver_verified_pending, notification_key, monitor_render_round)
 import pium_monitor
 import bubbles_monitor
 import darich_monitor
@@ -124,6 +124,23 @@ class RealEntryTest(unittest.TestCase):
         old["_buyer_page_schedule"]={"round":1,"last_attempt":{url:1 for url,_ in x}}
         y=select_render_targets("pium",old,{},max_targets=2)
         self.assertEqual({u for u,_ in y},set(urls[1:]))
+    def test_latest_round_evidence_keeps_real_preorder_date_and_unknown_reason(self):
+        u="https://www.darich.shop/products/112711001"
+        observed=Observation(u,"LIVE",{"IVO / FREE":"PREORDER"},launch_at="2027-01-01T21:00:00+09:00")
+        _,schedule=monitor_render_round("darich",{}, {u:["IVO / FREE"]},max_targets=1,
+                                      probe_page=lambda url,labels:observed)
+        self.assertEqual(schedule["latest_evidence"][u]["skus"]["IVO / FREE"],"PREORDER")
+        self.assertEqual(schedule["latest_evidence"][u]["launch_at"],observed.launch_at)
+        self.assertEqual(schedule["coverage"]["confirmed_skus"],1)
+    def test_recent_unknown_gets_early_retry_without_erasing_fair_rotation(self):
+        urls=[f"https://www.darich.shop/products/{112711001+i}" for i in range(12)]
+        old={u.rsplit("/",1)[-1]:{"skus":{"A / F":False}} for u in urls}
+        catalog={u:["A / F"] for u in urls}
+        old["_buyer_page_schedule"]={"round":1,"last_attempt":{urls[0]:1},"last_verified":{}}
+        result=select_render_targets("darich",old,catalog,max_targets=6)
+        self.assertEqual(result[0][0],urls[0])
+        self.assertEqual(len(result),6)
+        self.assertTrue(any(u!=urls[0] for u,_ in result))
     def test_rotation_and_urgent_confirmation(self):
         old={f"https://piumofficial.com/products/k{i}":{"skus":{"A / F":False}} for i in range(5)}
         x=select_render_targets("pium",old,{},max_targets=2)

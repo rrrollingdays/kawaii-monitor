@@ -22,7 +22,7 @@ NOT_FOUND = {"pium": ("404 Error",), "bubbles": ("お探しのページが見つ
              "chalmiere": ("商品が見つかりません", "該当する商品がありません")}
 PRODUCT_PATH = re.compile(r"/products/[^/]+/?$")
 STATUS = {"BUYABLE", "PREORDER", "SOLD_OUT", "UNKNOWN"}
-BUY_LABEL = re.compile(r"^(?:ADD TO BAG|ADD TO CART|カートに入れる|予約する|予約購入する)$", re.I)
+BUY_LABEL = re.compile(r"^(?:ADD TO BAG|ADD TO CART|カートに入れる|予約する|予約購入する|受注生産\s*受付中)$", re.I)
 SOON_LABEL = re.compile(r"^(?:COMING SOON|販売開始前|販売開始通知|販売開始通知メール|予約受付前)$", re.I)
 SOLD_LABEL = re.compile(r"(?:\bSOLD\s*OUT\b|完売しました|在庫なし|在庫切れ|販売終了|再入荷リクエスト|再入荷通知|入荷メール)", re.I)
 DATE = re.compile(r"(?:(\d{4})[年/.-])?(\d{1,2})[月/.-](\d{1,2})(?:日)?[^\d\n]{0,20}(\d{1,2})\s*[:：時]\s*(\d{2})")
@@ -80,6 +80,8 @@ ROWS_JS = r"""
       rows.push({label:color&&size?color+' / '+size:'',id:e.dataset.variantId||'',text:text(e.querySelector('.select-area')),
                  actions:controls(e,'.variant-button button,.variant-button a')});
     });
+    // Darich's actual visible launch trigger splits month/day, weekday, hour and 発売開始 over several lines.
+    document.querySelectorAll('button.js-open-buy-buttons-variant').forEach(e=>{if(vis(e)) dateScopes.push(norm(e.innerText));});
     document.querySelectorAll('time, .product-variants').forEach(e=>{if(vis(e)) dateScopes.push(e.innerText.slice(0,3500));});
   } else if (brand==='chalmiere') {
     document.querySelectorAll('.cartBox_Right').forEach(e=>{
@@ -123,6 +125,17 @@ def launch_date(texts, now):
                     values.add(date)
     return next(iter(values)) if len(values)==1 else None
 
+def matches_visible_launch_button(label, date):
+    """Darich prelaunch actions show a disabled exact date/time rather than 'Coming Soon'."""
+    if date is None:
+        return False
+    m=DATE.match(label)
+    if not m or label[m.end():].strip() not in ("","～","〜","~"):
+        return False
+    year,month,day,hour,minute=m.groups()
+    return (not year or int(year)==date.year) and (int(month),int(day),int(hour),int(minute))==(date.month,date.day,date.hour,date.minute)
+
+
 def classify_row(row, date):
     """Conflicting or missing evidence => UNKNOWN. Text labels alone never buyable."""
     text = str(row.get("text") or "")
@@ -130,6 +143,11 @@ def classify_row(row, date):
     labels=[str(a.get("label") or "").strip() for a in actions]
     buy = any(bool(a.get("enabled")) and BUY_LABEL.fullmatch(str(a.get("label") or "").strip()) for a in actions)
     soon = any(SOON_LABEL.fullmatch(label) for label in labels)
+    if date and "お気に入り受付中" in text and any(
+        a.get("enabled") is False and matches_visible_launch_button(str(a.get("label") or "").strip(),date)
+        for a in actions
+    ):
+        soon=True
     sold = bool(SOLD_LABEL.search(text) or any(SOLD_LABEL.search(label) for label in labels))
     if soon:
         # Some templates show hidden Sold Out markup while coming soon; rendered conflicts stay unknown.
@@ -185,6 +203,7 @@ class Observation:
     reason: str = ""
     identities: dict = field(default_factory=dict)
     heading: str = ""
+    launch_at: str = ""
 
 def exact_route(brand,url,final):
     a,b=urlsplit(url),urlsplit(final)
@@ -216,11 +235,13 @@ def probe(page, brand, url, expected_labels=None):
         body=page.locator("body").inner_text(timeout=5000)
         if re.search(r"captcha|verify you are human|確認してください.*ロボット|access denied|too many requests",page.title()+" "+body[:1000],re.I):
             return Observation(url,"UNKNOWN",{},"access challenge; stop brand run")
+        visible_launch_hint=""
         if brand=="darich":
             trigger=page.locator("button.js-open-buy-buttons-variant:visible")
             trigger.first.wait_for(state="visible",timeout=12000)
             if trigger.count()!=1:
                 return Observation(url,"UNKNOWN",{},"ambiguous selector trigger")
+            visible_launch_hint=" ".join(trigger.inner_text(timeout=3000).split())
             trigger.click(timeout=5000)
             page.locator(".product-variants .variant-row:visible").first.wait_for(timeout=12000)
         else:
@@ -232,6 +253,9 @@ def probe(page, brand, url, expected_labels=None):
         a=page.evaluate(ROWS_JS,brand)
         page.wait_for_timeout(1800)
         b=page.evaluate(ROWS_JS,brand)
+        if visible_launch_hint and SALE_WORDS.search(visible_launch_hint):
+            for snap in (a,b):
+                snap["dates"].append(visible_launch_hint)
         if not a.get("heading") or a["heading"]!=b.get("heading") or a["rows"]!=b["rows"] or launch_date(a["dates"],datetime.now(JST))!=launch_date(b["dates"],datetime.now(JST)):
             return Observation(url,"UNKNOWN",{},"unsettled or ambiguous purchase UI")
         skus=classify_snapshot(b,expected_labels)
@@ -239,7 +263,9 @@ def probe(page, brand, url, expected_labels=None):
             return Observation(url,"UNKNOWN",skus,"no confirmed visible purchase control")
         by_label={normalized_label(r.get("label")):str(r.get("id") or "") for r in b["rows"] if r.get("label")}
         ids={sku:by_label.get(normalized_label(sku),"") for sku,status in skus.items() if status!="UNKNOWN"}
-        return Observation(url,"LIVE",skus,"stable rendered purchase controls",ids,b["heading"])
+        date=launch_date(b.get("dates",[]),datetime.now(JST))
+        return Observation(url,"LIVE",skus,"stable rendered purchase controls",ids,b["heading"],
+                           date.isoformat() if date else "")
     except Exception as exc:
         return Observation(url,"UNKNOWN",{},f"{type(exc).__name__}: {str(exc)[:150]}")
 
@@ -368,7 +394,11 @@ def select_render_targets(brand, previous, catalog, *, max_targets=48):
     rank={u:i for i,u in enumerate(catalog)}
     fresh=sorted((u for u in catalog if u not in old),key=lambda u:(attempts.get(u,0),rank[u]))
     recent=sorted(list(catalog)[:max(80,max_targets)],key=lambda u:(attempts.get(u,0),rank[u]))
-    priority=list(dict.fromkeys([*fresh,*recent]))
+    # Recently published routes that were UNKNOWN deserve an early retry after
+    # template fixes, but still share the capped priority slice with new material.
+    last_verified=schedule.get("last_verified",{})
+    retry_recent=[u for u in recent if attempts.get(u,0)>last_verified.get(u,0)]
+    priority=list(dict.fromkeys([*fresh,*retry_recent,*recent]))
     rotation=sorted(targets,key=lambda u:(attempts.get(u,0),u))
     order=list(dict.fromkeys([*urgent[:max_targets//3],*priority[:max_targets//3],*rotation]))
     selected=[]
@@ -412,6 +442,14 @@ def monitor_render_round(brand, previous, catalog, *, max_targets=48, budget_sec
             o=reader(url,labels)
             observations[url]=o
             attempts[url]=round_no
+            if o.page=="UNKNOWN":
+                import logging
+                logging.getLogger("shopify-buyer-page").warning("真实页面未知（保留原库存） %s: %s",url,o.reason)
+            elif o.page=="LIVE":
+                partial=[sku for sku,status in o.skus.items() if status=="UNKNOWN"]
+                if partial:
+                    import logging
+                    logging.getLogger("shopify-buyer-page").warning("规格未知（保留原库存） %s: %s",url,", ".join(partial))
             if o.page=="DELISTED" or (o.page=="LIVE" and o.skus and all(s!="UNKNOWN" for s in o.skus.values())):
                 verified_at[url]=round_no
             if "stop brand run" in o.reason:
@@ -437,7 +475,12 @@ def monitor_render_round(brand, previous, catalog, *, max_targets=48, budget_sec
               "confirmed_skus":sum(s!="UNKNOWN" for o in observations.values() for s in o.skus.values()),
               "unknown_skus":sum(s=="UNKNOWN" for o in observations.values() for s in o.skus.values()),
               "never_fully_verified":len(total_urls-set(verified_at))}
-    return observations,{"round":round_no,"last_attempt":attempts,"last_verified":verified_at,"coverage":coverage}
+    # Keep only this round's actual public evidence, not an ever-growing log.
+    # This lets operators distinguish PREORDER from BUYABLE and inspect UNKNOWN without guessing from booleans.
+    evidence={u:{"page":o.page,"skus":o.skus,"launch_at":o.launch_at,"reason":o.reason}
+              for u,o in observations.items()}
+    return observations,{"round":round_no,"last_attempt":attempts,"last_verified":verified_at,
+                         "coverage":coverage,"latest_evidence":evidence}
 
 
 def append_live_history(brand, products, previous, observations):
