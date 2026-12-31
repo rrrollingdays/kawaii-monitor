@@ -321,7 +321,9 @@ def parse_product(p):
         title = (v.get("title") or "").strip()
         if not title:
             title = (v.get("option1") or "DEFAULT").strip()
-        skus[title] = bool(v.get("available", False))
+        # Product JSON is useful for variant identity/price only. Current
+        # official buyer access is restricted (429), so inventory is UNKNOWN.
+        skus[title] = None
         try:
             prices.append(int(float(v.get("price") or 0)))
         except (ValueError, TypeError):
@@ -422,8 +424,9 @@ def main():
         prev_info = prev.get(handle, {})
         prev_skus = prev_info.get("skus", {}) if isinstance(prev_info, dict) else {}
         recovered = product_code(handle) in confirmed
-        if recovered:
-            prev_skus = {label: False for label in info["skus"]}
+        # A prior API boolean or delist tombstone is not a fresh buyability observation.
+        # Preserve old SKU values; never turn absence of buyer evidence into a false clear or restock.
+        info["skus"] = {**prev_skus, **{label:prev_skus.get(label) for label in info["skus"]}}
 
         # —— 上新检测 ——
         if handle not in seen:
@@ -434,17 +437,9 @@ def main():
                 events.append({"type": "NEW", "product_name": info["name"], "code": handle, "sku": first_sku, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
                 logger.info(f"🆕 上新: {info['name']}")
 
-        # —— 卖空/补货检测 ——
-        if not is_baseline and prev_skus:
-            for sn, so in info["skus"].items():
-                was = prev_skus.get(sn, False)
-                sku_image = color_images.get(sn, "") or info["image"]
-                if so and not was:
-                    events.append({"type": "RESTOCK", "product_name": info["name"], "code": handle, "sku": sn, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
-                    logger.info(f"📦 补货: {info['name']} - {sn}")
-                elif not so and was:
-                    events.append({"type": "SOLD_OUT", "product_name": info["name"], "code": handle, "sku": sn, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
-                    logger.info(f"🚨 卖空: {info['name']} - {sn}")
+        # The public buyer page returned HTTP 429 on an ordinary access round.
+        # No verified full positive/negative adapter is available yet.
+        # Keep all inventory UNKNOWN for this round, with no stock events.
 
         # —— 折扣/回调检测（对比上轮价格）——
         if not is_baseline and prev_info.get("price"):
@@ -477,13 +472,11 @@ def main():
             final_state[h] = old
             logger.info(f"本轮未扫到，保留旧状态: {old.get('name', h)}")
     final_state["_seen"] = sorted(seen)
-    if not is_baseline:
-        reconcile_shopify(prev, final_state, current=current,
-                          catalog_keys=[p.get("handle", "") for p in raw_products],
-                          catalog_complete=_delist_catalog_complete,
-                          key_to_url=PRODUCT_URL_TEMPLATE.format, collapse_suffix=False,
-                          buyable=True, brand="WEGO WHINNY",
-                          logger=logger, send_email=send_email)
+    # The old Shopify catalogue/API disappearance must not clear stock.
+    # Until exact public buyer-page disappearance is directly verified, reset
+    # incomplete streaks and preserve confirmed history.
+    invalidate_round(final_state,lambda st:final_state.update(st))
+    logger.warning("WEGO真实买家页受限/尚未验证：本轮库存UNKNOWN，不发API推断库存通知")
     save_state(final_state)
 
     if is_baseline:
