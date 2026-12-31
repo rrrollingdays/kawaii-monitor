@@ -63,6 +63,10 @@ def grl_selected_status(observation):
         return BUYABLE
     if "/予約販売" in selected_text and "入荷予定" in selected_text and len(buys)==1 and not notices:
         return PREORDER
+    # Low stock still allows an ordinary reservation if the actual selected
+    # purchase control is visible. The discount approval rule is separate.
+    if "/残りわずか" in selected_text and len(buys)==1 and not notices:
+        return PREORDER if "入荷予定" in selected_text else BUYABLE
     if selected_text.endswith("/在庫なし") and len(notices) == 1 and not buys:
         return SOLD_OUT
     return UNKNOWN
