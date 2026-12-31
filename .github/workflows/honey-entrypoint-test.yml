@@ -1,0 +1,19 @@
+name: HoneymeW monitor entrypoint regression (isolated)
+on:
+  push:
+    branches: [honey-rendered-audit-20261231]
+    paths: ['.github/workflows/honey-entrypoint-test.yml']
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -u test_honey_monitor_entry.py
