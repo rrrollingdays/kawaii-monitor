@@ -18,6 +18,9 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
+from buyer_headless_adapters import rose_observe
+from public_buyer_chrome import PublicChrome, AccessRestricted
+from buyer_page_evidence import BUYABLE, PREORDER, SOLD_OUT, UNKNOWN
 from html import escape
 
 SHOP = "https://bunnyapartment.com"
@@ -129,23 +132,24 @@ def send_bark(title, desp):
     return False
 
 def notify_events(events):
-    if not events:
-        return
-    soldout_events = [e for e in events if e["type"] == "SOLD_OUT"]
-    restock_events = [e for e in events if e["type"] == "RESTOCK"]
-    new_events = [e for e in events if e["type"] == "NEW"]
-    sale_events = [e for e in events if e["type"] == "SALE"]
-    priceup_events = [e for e in events if e["type"] == "PRICE_UP"]
-    if new_events:
-        _notify_new(new_events)
-    if sale_events:
-        _notify_sale(sale_events)
-    if priceup_events:
-        _notify_priceup(priceup_events)
-    if soldout_events:
-        _notify_soldout(soldout_events)
-    if restock_events:
-        _notify_restock(restock_events)
+    sent=set()
+    for kind,fn in [("NEW",_notify_new),("SALE",_notify_sale),("PRICE_UP",_notify_priceup),
+                    ("SOLD_OUT",_notify_soldout),("RESTOCK",_notify_restock)]:
+        group=[e for e in events if e["type"]==kind]
+        if group:
+            try:
+                if fn(group) is True:sent.add(kind)
+            except Exception:logger.exception("邮件通知失败 %s",kind)
+    return sent
+
+
+def flush_buyer_outbox(state):
+    queue=state.get("_event_outbox",[])
+    if queue:
+        sent=notify_events(queue)
+        state["_event_outbox"]=[e for e in queue if e.get("type") not in sent]
+        save_state(state)
+
 
 def _event_rows(events):
     rows = ""
@@ -186,9 +190,11 @@ def _notify_sale(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent=send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_priceup(events):
     if len(events) == 1:
@@ -211,9 +217,11 @@ def _notify_priceup(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent=send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_soldout(events):
     unit = "个SKU" if all(e.get("variant_label") for e in events) else "条库存变动："
@@ -230,9 +238,11 @@ def _notify_soldout(events):
         rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{stock_event_name(e)}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
     body = f'<html><body><h2 style="color:#e74c3c;">🚨 [rosemuse] 商品卖空告警</h2><p>{len(events)} {unit}卖空:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
     desp = _event_desp(events, "[rosemuse] 卖空告警")
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent=send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_restock(events):
     unit = "个SKU" if all(e.get("variant_label") for e in events) else "条库存变动："
@@ -249,9 +259,11 @@ def _notify_restock(events):
         rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{stock_event_name(e)}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
     body = f'<html><body><h2 style="color:#27ae60;">📦 [rosemuse] 补货通知</h2><p>{len(events)} {unit}补货:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
     desp = _event_desp(events, "[rosemuse] 补货通知")
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent=send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_new(events):
     if len(events) == 1:
@@ -267,9 +279,11 @@ def _notify_new(events):
         rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
     body = f'<html><body><h2 style="color:#e67e22;">🆕 [rosemuse] 上新通知</h2><p>{len(events)} 个新商品上架:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
     desp = _event_desp(events, "[rosemuse] 上新通知")
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent=send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 # ======================== 抓取与解析 ========================
 def fetch_json(url, retries=4, base_delay=5):
@@ -336,45 +350,14 @@ def discover_products():
 
 
 def exact_product(pid, code):
-    """WooCommerce's official invalid-product ID JSON is explicit evidence."""
-    if not re.fullmatch(r"[1-9][0-9]*", str(pid)):
-        return "UNKNOWN"
-    url = SHOP + "/wp-json/wc/store/v1/products/" + str(pid)
-    req = Request(url, headers=BASE_HEADERS)
-    def exact(value):
-        a, b = urlsplit(value), urlsplit(url)
-        return a.scheme == "https" and a.netloc == b.netloc and a.path == b.path
-    try:
-        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            if not exact(resp.geturl()):
-                return "UNKNOWN"
-            data = json.loads(resp.read().decode("utf-8"))
-        if (str(data.get("id")) == str(pid) and str(data.get("sku") or "").strip().upper() == code
-                and data.get("type") in ("simple", "variable", "grouped", "external")):
-            return "LIVE"
-    except HTTPError as exc:
-        try:
-            if exc.code == 404 and exact(exc.geturl()):
-                data = json.loads(exc.read().decode("utf-8"))
-                if (data.get("code") == "woocommerce_rest_product_invalid_id"
-                        and (data.get("data") or {}).get("status") == 404):
-                    return "DELISTED"
-        except (ValueError, OSError, AttributeError):
-            pass
-    except (ValueError, OSError, AttributeError):
-        pass
+    # The old Woo invalid-ID API could outlive/lag the real public page.
+    # No validated real buyer-page absence template yet. Fail closed until
+    # direct exact-route repeated explicit official absence evidence exists.
     return "UNKNOWN"
 
 
 def probe_delist(candidate):
-    ids = candidate["ids"]
-    if not ids or len(ids) > 4:
-        return "UNKNOWN"
-    for pid in ids:
-        status = exact_product(pid, candidate["code"])
-        if status != "DELISTED":
-            return status
-    return "DELISTED"
+    return "UNKNOWN"
 
 
 def delist_candidates(previous, present_codes, present_ids):
@@ -503,7 +486,7 @@ def parse_product(p):
     return {
         "name": p.get("name", ""),
         "sku": (p.get("sku") or "").strip(),
-        "in_stock": bool(p.get("is_in_stock", False)),
+        "in_stock": None,  # catalog metadata must never infer buyer stock
         "on_sale": bool(p.get("on_sale", False)),
         "price": price,
         "compare": compare,
@@ -521,13 +504,90 @@ def load_state():
     return {}
 
 def save_state(state):
-    try:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)
-    except:
-        pass
+    tmp=STATE_FILE+".tmp"
+    with open(tmp,"w",encoding="utf-8") as f:
+        json.dump(state,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
+    os.replace(tmp,STATE_FILE)
 
-# ======================== 主逻辑 ========================
+
+def scoped_buyer_observations(raw_products, previous, cursor):
+    # User's existing shop codes are a private environment scope, not public repo content.
+    scope={x.upper() for x in re.split(r"[,\s]+",os.environ.get("ROSE_TRACKED_CODES","").strip()) if x}
+    if not scope:
+        logger.error("ROSE_TRACKED_CODES未配置：库存未知，不从Woo接口替代")
+        return {},0,False
+    routes={}
+    for pid,old in previous.items():
+        if pid.startswith("_") or not isinstance(old,dict):continue
+        code=str(old.get("sku") or "").upper()
+        if code in scope:
+            routes.setdefault(code,set()).add(pid)
+        for v in (old.get("variants") or {}).values():
+            vc=str(v.get("sku") or "").upper()
+            if vc in scope:routes.setdefault(vc,set()).add(pid)
+    for item in raw_products:
+        code=str(item.get("sku") or "").upper()
+        if code in scope:routes.setdefault(code,set()).add(str(item.get("id") or ""))
+    ordered=sorted(scope);start=int(cursor)%len(ordered)
+    batch=ordered[start:start+max(1,min(156,int(os.environ.get("ROSE_BUYER_BATCH","20"))))]
+    actual={};restricted=False
+    try:
+        with PublicChrome() as ch:
+            ch.cdp.call("Network.enable")
+            ch.cdp.call("Network.setBlockedURLs",{"urls":["*.jpg*","*.jpeg*","*.png*","*.webp*","*.gif*","*.mp4*","*.woff*"]})
+            for code in batch:
+                ids=routes.get(code,set())
+                if len(ids)!=1:logger.warning("Rosé精确商品route不唯一/缺失：%s",code);continue
+                pid=next(iter(ids))
+                if pid in actual:continue
+                try:
+                    obs=rose_observe(ch,code,pid)
+                    if obs.get("rows"):actual[pid]=obs
+                except AccessRestricted:
+                    restricted=True;logger.warning("Rosé官网访问限制，暂停实际买家库存读取");break
+                except Exception as exc:logger.warning("Rosé实际商品页未知 %s: %s",code,exc)
+                time.sleep(.8)
+    except Exception as exc:
+        restricted=True;logger.warning("Rosé实际买家浏览器无法继续，保留旧库存: %s",exc)
+    return actual,(start+len(batch))%len(ordered) if not restricted else start,restricted
+
+
+def merge_actual_variants(old, observation, product_code):
+    old_variants=old.get("variants") or {}
+    variants=dict(old_variants)
+    changes=[]
+    obs_code=observation.get("code","")
+    base_scope=obs_code.upper()==product_code.upper()
+    for row in observation.get("rows",[]):
+        if len(row)<5:continue
+        colour,size,status,_why,sku=row[:5]
+        vid=str(row[5]) if len(row)>5 else ""
+        if status not in (BUYABLE,PREORDER,SOLD_OUT):continue
+        if not base_scope and (not sku or sku.upper()!=obs_code.upper()):
+            continue
+        # A selected variant's actual visible sku and variation ID are preferred.
+        # Otherwise require an exact uniquely matched historical label; no guesses.
+        matches=[k for k,v in old_variants.items() if sku and v.get("sku")==sku]
+        if not matches and colour:
+            target="色: "+colour+(", サイズ: "+size if size else "")
+            matches=[k for k,v in old_variants.items() if v.get("label")==target]
+        if len(matches)==1:vid=matches[0]
+        elif len(matches)>1:continue
+        elif not re.fullmatch(r"[1-9][0-9]*",vid) or not sku:continue
+        if not base_scope and vid not in old_variants:continue
+        label="色: "+colour+(", サイズ: "+size if size else "")
+        current={"in_stock":status in (BUYABLE,PREORDER),"label":label,"sku":sku or old_variants.get(vid,{}).get("sku","")}
+        before=old_variants.get(vid)
+        if isinstance(before,dict) and type(before.get("in_stock")) is bool and before["in_stock"] != current["in_stock"]:
+            changes.append((current,before))
+        variants[vid]=current
+    stock=old.get("in_stock")
+    if base_scope:
+        whole=observation.get("whole")
+        if whole in (BUYABLE,PREORDER,SOLD_OUT):stock=whole in (BUYABLE,PREORDER)
+    return variants,stock,changes
+
+
 def main():
     if "--test-notify" in sys.argv and "--dry-run" not in sys.argv:
         url = PRODUCT_URL_TEMPLATE.format("353704")
@@ -563,7 +623,7 @@ def main():
     # 首轮运行（无任何历史状态）：只建基线，不推送任何通知
     is_baseline = not product_states
 
-    variants = discover_variations(raw_products)
+    buyer_actual,buyer_cursor,buyer_restricted=scoped_buyer_observations(raw_products,product_states,prev.get("_buyer_cursor",0))
     current = {}
     events = []
     old_delisted = confirmed_keys(prev)
@@ -579,13 +639,15 @@ def main():
         info = parse_product(p)
         code = info["sku"] or pid
         style_code = info["sku"].strip().upper()
-        if style_code:
+        obs=buyer_actual.get(pid,{})
+        if style_code and obs.get("rows"):
             live_codes.add(style_code)
         recovering = style_code in old_delisted
         current[pid] = info
 
         prev_info = prev.get(pid, {})
-        prev_skus = False if recovering else (prev_info.get("in_stock") if isinstance(prev_info, dict) else None)
+        info["in_stock"]=prev_info.get("in_stock")
+        info["variants"]=dict(prev_info.get("variants") or {})
 
         # —— 上新检测 ——
         if pid not in seen:
@@ -594,31 +656,20 @@ def main():
                 events.append({"type": "NEW", "product_name": info["name"], "code": code, "url": url, "image": info["image"], "time": datetime.now().isoformat()})
                 logger.info(f"🆕 上新: {info['name']}")
 
-        # —— 多规格商品只比较各变体，避免重复推送整件卖空/补货 ——
-        if p.get("type") == "variable" or prev_info.get("variants"):
-            old_variants = prev_info.get("variants") or {}
-            if recovering:
-                old_variants = {vid: {**v, "in_stock": False} for vid, v in old_variants.items()}
-            info["variants"] = dict(old_variants)
-            for variation in p.get("variations") or []:
-                vid = str(variation.get("id", ""))
-                variant = variants.get(vid)
-                if variant is None:
-                    continue
-                info["variants"][vid] = variant
-                if not is_baseline:
-                    event = variant_event(info, code, url, variant,
-                                          {"in_stock": False} if recovering else old_variants.get(vid))
-                    if event:
-                        events.append(event)
-                        logger.info("%s: %s", event["type"], stock_subject(event))
-        elif not is_baseline and not coming_soon(p) and type(prev_skus) is bool:
-            if info["in_stock"] and not prev_skus:
-                events.append({"type": "RESTOCK", "product_name": info["name"], "code": code, "url": url, "image": info["image"], "time": datetime.now().isoformat()})
-                logger.info(f"📦 补货: {info['name']}")
-            elif not info["in_stock"] and prev_skus:
-                events.append({"type": "SOLD_OUT", "product_name": info["name"], "code": code, "url": url, "image": info["image"], "time": datetime.now().isoformat()})
-                logger.info(f"🚨 卖空: {info['name']}")
+        # Actual selected variant controls are the only stock evidence.
+        # UNKNOWN never overwrites old stock or creates a notification.
+        if obs.get("rows"):
+            variants,whole,changes=merge_actual_variants(prev_info,obs,code)
+            info["variants"]=variants
+            info["in_stock"]=whole
+            if not is_baseline:
+                for variant,before in changes:
+                    event=variant_event(info,code,url,variant,before)
+                    if event:events.append(event)
+                before=prev_info.get("in_stock")
+                if not variants and type(before) is bool and type(whole) is bool and before!=whole:
+                    events.append({"type":"RESTOCK" if whole else "SOLD_OUT","product_name":info["name"],
+                                   "code":code,"url":url,"image":info["image"],"time":datetime.now().isoformat()})
 
         # —— 折扣/回调检测（对比上轮价格）——
         if not is_baseline and prev_info.get("price"):
@@ -640,6 +691,20 @@ def main():
                         events.append({"type": "SALE", "product_name": info["name"], "code": code, "url": url, "image": info["image"], "new_price": new_price, "discount": f"{discount}%", "compare_txt": compare_txt, "time": datetime.now().isoformat()})
                         logger.info(f"📉 折扣: {info['name']} ¥{old_price:,}→¥{new_price:,}")
 
+    # A historical exact buyer page may remain live even when absent from the API catalog.
+    # The actual page wins for that route; preserve old metadata.
+    for pid,obs in buyer_actual.items():
+        if pid in current or pid not in product_states:continue
+        old=product_states[pid]
+        code=str(old.get("sku") or pid)
+        variants,whole,changes=merge_actual_variants(old,obs,code)
+        current[pid]={**old,"variants":variants,"in_stock":whole}
+        live_codes.add(code.upper())
+        if not is_baseline:
+            for variant,before in changes:
+                event=variant_event(current[pid],code,PRODUCT_URL_TEMPLATE.format(pid),variant,before)
+                if event:events.append(event)
+
     logger.info(f"本轮扫描完成: {len(current)} 个商品, {len(events)} 个变化")
 
     # 抓取失败兜底：本轮没看到的商品保留旧状态（避免接口抖动导致状态丢失）
@@ -651,32 +716,23 @@ def main():
             final_state[pid] = old
             logger.info(f"本轮未扫到，保留旧状态: {old.get('name', pid)}")
     final_state["_seen"] = sorted(seen)
+    final_state["_buyer_cursor"] = buyer_cursor
     if "--dry-run" in sys.argv:
         for event in events:
             logger.info("DRY RUN %s: %s", event["type"], stock_subject(event))
         logger.info("演练模式：未发通知、未写状态")
         return
-    if not is_baseline:
-        candidates = delist_candidates(prev, present_codes, present_ids)
-        reconcile_delists(prev, final_state, live_keys=live_codes, candidates=candidates,
-                          probe=probe_delist, send_email=send_email, brand="rosemuse",
-                          logger=logger, max_probes=3)
-        # On confirmed-style recovery, IDs that have not yet returned keep their
-        # historical labels but are compared as unavailable on future recovery.
-        for pid, old in list(final_state.items()):
-            if (not pid.startswith("_") and pid not in current
-                    and str(old.get("sku") or "").strip().upper() in (old_delisted & live_codes)):
-                final_state[pid] = {**old, "in_stock": False,
-                                    "variants": {vid: {**v, "in_stock": False}
-                                                 for vid,v in (old.get("variants") or {}).items()}}
-    save_state(final_state)
-
-    if is_baseline:
-        logger.info(f"首轮基线建立完成: {len(current)} 个商品已记录，本轮不推送任何通知")
-    elif events:
-        notify_events(events)
+    # Whole-item absence is UNKNOWN until its actual public branded error page
+    # is verified. Never accept a Woo API invalid-id as buyer-page delisting.
+    if buyer_restricted:
+        invalidate_round(final_state,lambda st:final_state.update(st))
     else:
-        logger.info("本轮无变化")
+        reconcile_delists(prev,final_state,live_keys=live_codes,candidates={},probe=probe_delist,
+                          send_email=send_email,brand="rosemuse",logger=logger,max_probes=0)
+    final_state["_event_outbox"]=list(prev.get("_event_outbox",[]))+events
+    save_state(final_state)
+    if not is_baseline:
+        flush_buyer_outbox(final_state)
     logger.info(f"状态已保存（共 {len(final_state) - 1} 个商品，已见 {len(seen)} 个）")
 
 if __name__ == "__main__":
