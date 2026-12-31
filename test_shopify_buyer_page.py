@@ -32,6 +32,20 @@ class BuyerStockTests(unittest.TestCase):
               row("BEG / FREE","FREE 在庫あり",[("ADD TO BAG",True)]),
               row("BLK / FREE","FREE 在庫残りわずか",[("ADD TO BAG",True)])]
         self.assertEqual(classify_snapshot(snap(rows),now=NOW),{"L-BEG / FREE":"SOLD_OUT","BEG / FREE":"BUYABLE","BLK / FREE":"BUYABLE"})
+    def test_darich_real_dated_prelaunch_and_conflicting_or_past_unknown(self):
+        rows=[row("IVO / FREE","FREE お気に入り受付中 1/1 21:00～",[("1/1 21:00～",False)])]
+        actual=["1/1 （金） 21:00 発売開始"]
+        self.assertEqual(classify_snapshot(snap(rows,actual),now=NOW)["IVO / FREE"],"PREORDER")
+        self.assertEqual(classify_snapshot(snap(rows,["1/2 21:00 発売開始"]),now=NOW)["IVO / FREE"],"UNKNOWN")
+        past=datetime(2027,1,2,20,0,tzinfo=JST)
+        self.assertEqual(classify_snapshot(snap(rows,actual),now=past)["IVO / FREE"],"UNKNOWN")
+        hidden_direction=[row("IVO / FREE","FREE お気に入り受付中 1/1 21:00～ Sold Out",[("1/1 21:00～",False)])]
+        self.assertEqual(classify_snapshot(snap(hidden_direction,actual),now=NOW)["IVO / FREE"],"UNKNOWN")
+    def test_chalmiere_real_order_made_enabled_purchase(self):
+        actual=row("赤 / M","M 受注生産 受付中",[("受注生産 受付中",True)])
+        disabled=row("赤 / M","M 受注生産 受付中",[("受注生産 受付中",False)])
+        self.assertEqual(classify_row(actual,None),"BUYABLE")
+        self.assertEqual(classify_row(disabled,None),"UNKNOWN")
     def test_chalmiere_buyable_and_soldout(self):
         rows=[row("赤 / F","F 在庫あり",[("カートに入れる",True)]),row("イエロー / F","F SOLD OUT 入荷メール でお知らせ",[("入荷メール",True)])]
         self.assertEqual(classify_snapshot(snap(rows),now=NOW),{"赤 / F":"BUYABLE","イエロー / F":"SOLD_OUT"})
