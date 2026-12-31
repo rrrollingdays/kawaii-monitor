@@ -115,12 +115,35 @@ def rose_class(a,pid,colour,size):
 
 def label(x):
     return x.get('label','').removesuffix(', Sold out')
+def rose_simple_observe(ch,code,pid):
+    """Exact visible single-product form; never treat a missing variant form as sold out."""
+    data=ch.cdp.evaluate("""(() => {
+      const vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&!e.closest('[hidden],[aria-hidden=true]');
+      const sku=document.querySelector('.product_meta .sku')||document.querySelector('.sku');
+      const forms=[...document.querySelectorAll('form.cart')].filter(vis);
+      const buttons=forms.flatMap(f=>[...f.querySelectorAll('button.single_add_to_cart_button')]).filter(vis)
+         .map(b=>({text:b.innerText.trim(),classes:[...b.classList],disabled:!!b.disabled,
+          aria:b.getAttribute('aria-disabled'),name:b.name,value:b.value}));
+      return {ready:document.readyState,sku:sku?.innerText.trim()||'',visibleSku:vis(sku),buttons,
+       onsite:(document.querySelector('.summary')?.innerText||'').includes('LUMINE EST現地決済のみ有効')};
+    })()""")
+    if data.get("ready")!="complete" or not data.get("visibleSku") or data.get("sku")!=code or data.get("onsite"):
+        return None
+    controls=[b for b in data.get("buttons",[]) if b.get("name")=="add-to-cart" and b.get("value")==pid
+      and b.get("text")=="マイバッグに入れる" and not b.get("disabled") and b.get("aria")!="true"
+      and not set(b.get("classes",[])) & {"disabled","wc-variation-is-unavailable","wc-variation-selection-needed"}]
+    if len(controls)==1:
+        return {"code":code,"pid":pid,"simple":True,"rows":[["",None,m.BUYABLE,"exact visible simple buyer button",code,pid]],"whole":m.BUYABLE}
+    return None
+
+
 def rose_observe(ch,code,pid):
     url='https://bunnyapartment.com/product/'+pid+'/'
     page=ch.get(url)
     a=settle(ch,pid)
     if a.get('product')!=pid or a.get('ready')=='loading' or not a.get('colours'):
-        # Some simple products may have no colour selector; no blind whole-item inference.
+        simple=rose_simple_observe(ch,code,pid)
+        if simple:return simple
         return {'code':code,'pid':pid,'page_status':page.get('pageStatus'),'error':'no settled exact colour form','sku':a.get('sku')}
     rows=[]
     for col in a['colours']:
