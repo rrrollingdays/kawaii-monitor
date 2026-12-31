@@ -23,7 +23,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
-from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards, scan_round_id, reconcile_variant_absence, ambiguous_variant_identity, clear_variant_absence, VARIANT_ABSENCE_KEY, variant_absence_note
+from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards, scan_round_id, reconcile_variant_absence, ambiguous_variant_identity, clear_variant_absence, VARIANT_ABSENCE_KEY, variant_absence_note, option_identity
 from html import unescape
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
@@ -452,6 +452,49 @@ def save_state(state):
     except:
         pass
 
+# Historical official supplier identities recovered from archived public buyer-page
+# inventory identity records, not historic stock values. All seven SIDs were
+# absent in repeated COMPLETE live buyer option tables on 2026-12-31.
+# No seller references/prices/stock values are included. This is a narrow
+# historical tombstone, so restoring it does NOT emit another sold-out mail.
+HISTORICAL_REMOVED_IDENTITIES = {
+    "0162050160": {"01620501603":("ブラウン","FREE"), "01620501602":("ピンク","FREE")},
+    "OAA1062413A0210": {"30155959":("アイボリー","S")},
+    "OAA1062409A0291": {"30160019":("アイボリー","F")},
+    "0162090220": {"01620902205":("イエロー","FREE")},
+    "OAA1062412A0263": {"30159710":("サックスブルー","F")},
+    "0162010110": {"01620101102":("アイボリー","2")},
+}
+HISTORICAL_IDENTITY_ARCHIVE = "ed4d37da7d47919aa355ef6cdb5930d762ab9dab"
+HISTORICAL_ABSENCE_OBSERVED_UTC = ("2026-12-31T13:33Z","2026-12-31T13:37Z","2026-12-31T13:46Z")
+
+def restore_verified_removed_history(gid, old, current):
+    """Idempotently recover only proven removed official SIDs on a healthy page."""
+    if gid not in HISTORICAL_REMOVED_IDENTITIES or not getattr(current,'absence_complete',False):
+        return old
+    # Never introduce a historical identity while the current page/status is uncertain.
+    if not current or any(row.get('state') not in ('OK','UPCOMING','OUT') for row in current.values()):
+        return old
+    result=dict(old)
+    for sid,(color,size) in HISTORICAL_REMOVED_IDENTITIES[gid].items():
+        if sid in result:
+            continue # existing known identity/state is authoritative
+        historic={"variant":color,"size":size,"state":"OUT","missing":True,
+                  "evidence":"ARCHIVED_ID_AND_THREE_COMPLETE_OPTION_ABSENCES",
+                  "identity_archive":HISTORICAL_IDENTITY_ARCHIVE,
+                  "absence_observed_utc":list(HISTORICAL_ABSENCE_OBSERVED_UTC)}
+        # Current replacement/renamed SID or same SID with changed labels is
+        # ambiguous. Do not seed it until exact supplier identity is resolved.
+        if sid in current and option_identity(current[sid])!=option_identity(historic):
+            continue
+        if any(other!=sid and option_identity(row)==option_identity(historic) for other,row in current.items()):
+            continue
+        candidate={**result,sid:historic}
+        if ambiguous_variant_identity(candidate,current):
+            continue
+        result=candidate
+    return result
+
 # ======================== 主逻辑 ========================
 def main():
     if "--test-notify" in sys.argv:
@@ -566,7 +609,7 @@ def main():
             new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": skus}
         else:
             # ===== 老商品：SKU 状态对比 =====
-            prev_skus = prev_goods.get(gid, {}).get("skus", {})
+            prev_skus = restore_verified_removed_history(gid, prev_goods.get(gid, {}).get("skus", {}), skus)
             for scd, s in skus.items():
                 label = f"{s['variant']} / {s['size']}".strip(" /")
                 old = prev_skus.get(scd)
