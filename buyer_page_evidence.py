@@ -136,7 +136,7 @@ LIZ_RENDERED_READ = r"""() => {
         const cells = tr.querySelectorAll('td'); if (!cells.length) return null;
         const controls = [];
         for (const e of tr.querySelectorAll('input[type=image]')) {
-            const m = /^varno_(\\d+_\\d+)$/.exec(e.name);
+            const m = /^varno_(\d+_\d+)$/.exec(e.name);
             if (m && e.alt === 'カートに入れる') controls.push({
                 kind:'buy', label:e.alt, variant:m[1], visible:visible(e), disabled:disabled(e)});
         }
