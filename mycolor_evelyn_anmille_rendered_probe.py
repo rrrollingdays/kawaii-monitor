@@ -165,6 +165,8 @@ async def read_rendered(page, url: str, brand: str, code: str, metadata=False) -
     await page.wait_for_function(READY,timeout=12000)
     # Require a second, independently read snapshot without navigation or click.
     first=await page.evaluate(READ_DOM)
+    import asyncio
+    await asyncio.sleep(0.75)
     second=await page.evaluate(READ_DOM)
     first_v=classify(first,brand,code)
     second_v=classify(second,brand,code)
