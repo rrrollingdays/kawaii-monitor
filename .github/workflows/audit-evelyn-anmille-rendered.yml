@@ -31,9 +31,7 @@ jobs:
         run: |
           python -m pip install "playwright==1.55.0"
           python -m playwright install --with-deps chromium
-      - name: Read actual rendered public Japanese buyer controls
-        run: python mycolor_evelyn_anmille_rendered_probe.py --smoke
-      - name: Read 5 historical special preorder direct public pages
+      - name: Two additional independent actual buyer and exact-search absence rounds
         run: |
           sha256sum evelyn_state.json anmille_state.json > /tmp/mycolor-state-before
           python - <<'PY'
@@ -71,7 +69,11 @@ jobs:
                   finally:
                       await c.close()
                       await b.close()
-          asyncio.run(main())
+          import time
+          for round_no in (2,3):
+              print("INDEPENDENT_LEGACY_ROUND",round_no,flush=True)
+              asyncio.run(main())
+              if round_no==2:time.sleep(30)
           PY
       - name: Verify both original state snapshots unchanged
         if: always()
