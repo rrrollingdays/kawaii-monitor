@@ -1,0 +1,24 @@
+name: Validate exact candidate for deployment (no notifications)
+on:
+  push:
+    branches:
+      - 'deploy/evelyn-anmille-buyer-controls-20261231'
+    paths:
+      - '.github/workflows/validate-mycolor-deploy-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run exact candidate safety tests without mail
+        run: |
+          python -m py_compile evelyn_monitor.py anmille_monitor.py mycolor_evelyn_anmille_rendered_probe.py
+          python mycolor_evelyn_anmille_rendered_probe.py
+          python -m unittest -v test_anmille_monitor.py
