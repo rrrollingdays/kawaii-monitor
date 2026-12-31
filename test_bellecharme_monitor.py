@@ -102,13 +102,13 @@ class BelleTests(unittest.TestCase):
             self.run_round(status=m.ITEM_TRANSIENT)
         self.assertEqual([],self.events)
         for _ in range(2):
-            self.run_round(status=m.ITEM_UNAVAILABLE)
+            self.run_round(catalog=OTHER,status=m.ITEM_UNAVAILABLE)
         self.assertEqual([],self.events)
         self.run_round(status=m.ITEM_TRANSIENT)
         for _ in range(3):
-            self.run_round(status=m.ITEM_UNAVAILABLE)
+            self.run_round(catalog=OTHER,status=m.ITEM_UNAVAILABLE)
         self.assertEqual(["DELISTED"],[e["type"] for e in self.events])
-        self.run_round(status=m.ITEM_UNAVAILABLE)
+        self.run_round(catalog=OTHER,status=m.ITEM_UNAVAILABLE)
         self.assertEqual(1,len(self.events))
         self.run_round()
         self.assertEqual(["DELISTED","RESTOCK"],[e["type"] for e in self.events])
@@ -130,7 +130,7 @@ class BelleTests(unittest.TestCase):
         with patch.object(m,"fetch_list_goods",return_value=CATALOG),patch.object(m,"fetch_item_state",return_value=(None,0,m.ITEM_TRANSIENT)),patch.object(m,"load_state",return_value=old),patch.object(m,"save_state") as save,patch.object(m,"notify_events") as notify,patch.object(m.time,"sleep"):
             with self.assertRaises(RuntimeError):
                 m.main()
-            save.assert_not_called();notify.assert_not_called()
+            save.assert_called_once_with({**old,"_unavailable_count":{}});notify.assert_not_called()
 
     def test_strict_per_sku_store_order_preorder_and_unrecognized(self):
         rows=[("オフ","111","S","在庫あり",9900),
@@ -146,12 +146,20 @@ class BelleTests(unittest.TestCase):
         self.assertEqual({},m.parse_item_page(fixture(rows,brand="OLIVE des OLIVE"),CODE)[0])
         self.assertEqual({},m.parse_item_page(fixture(rows,gid="000"),CODE)[0])
 
-    def test_official_unavailable_and_http_error_are_different(self):
-        with patch.object(m,"fetch_url_with_retry",return_value=EXPLICIT):
-            self.assertEqual(m.fetch_item_state(CODE),(None,0,m.ITEM_UNAVAILABLE))
-        with patch.object(m,"fetch_url_with_retry",side_effect=HTTPError(INFO["url"],404,"404",None,None)):
-            self.assertEqual(m.fetch_item_state(CODE),(None,0,m.ITEM_TRANSIENT))
+    def test_rendered_adapter_is_production_entrypoint(self):
+        for evidence, expected in [("UNKNOWN",m.ITEM_TRANSIENT),("DELISTED",m.ITEM_UNAVAILABLE)]:
+            with patch.object(m,"read_buyer_page",return_value=({},0,evidence)):
+                self.assertEqual(m.fetch_item_state(CODE),(None,0,expected))
+        with patch.object(m,"read_buyer_page",return_value=(SKU,9900,"LIVE")):
+            self.assertEqual(m.fetch_item_state(CODE),(SKU,9900,m.ITEM_OK))
         self.assertFalse(m.explicit_unavailable("<script>"+EXPLICIT+"</script>"))
+
+    def test_upcoming_soldout(self):
+        prev=copy.deepcopy(SKU); prev["123"]["state"]="UPCOMING"
+        self.run_round(skus=prev)
+        prev["123"]["state"]="OUT"
+        self.run_round(skus=prev)
+        self.assertEqual(["SOLD_OUT"],[e["type"] for e in self.events])
 
     def test_title_categories_and_delivery_failure_retry(self):
         events=[m.make_event(kind,CODE,INFO,"FREE",old_price=9900,new_price=7920,discount="-20") for kind in m.TYPE_LABEL]

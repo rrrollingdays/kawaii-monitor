@@ -23,6 +23,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
+from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards
 from html import unescape
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
@@ -91,42 +92,15 @@ def same_japan_item(requested, final):
             and a.path.startswith("/display/item/") and a.path == b.path)
 
 def fetch_url(url):
-    # 优先 curl_cffi：模拟 Chrome 124 的 TLS/JA3 指纹，防范按客户端指纹的反爬（当前虽是改版误判，保留作纵深防御）
-    if HAS_CURL_CFFI:
-        r = _creq.get(url, impersonate="chrome124", timeout=REQUEST_TIMEOUT,
-                      headers={"Accept-Language": "ja,en;q=0.9",
-                               "Accept": "text/html,application/xhtml+xml,*/*"})
-        if r.status_code >= 400:
-            # PAL 明确下架页实测返回 404，不能把所有 404 都当成下架。
-            if r.status_code in (404, 410) and same_japan_item(url, str(r.url)) and explicit_unavailable(r.text):
-                return r.text
-            raise HTTPError(url, r.status_code, f"HTTP {r.status_code}", None, None)
-        if explicit_unavailable(r.text) and not same_japan_item(url, str(r.url)):
-            raise ValueError("非原商品详情页，不采用下架提示")
-        return r.text
-    # 兜底：本机无 curl_cffi 时走 urllib
-    req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-        "Accept-Language": "ja,en;q=0.9",
-        "Accept": "text/html,*/*"
-    })
-    try:
-        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            if explicit_unavailable(body) and not same_japan_item(url, resp.geturl()):
-                raise ValueError("非原商品详情页，不采用下架提示")
-            return body
-    except HTTPError as e:
-        if e.code in (404, 410) and same_japan_item(url, e.geturl()):
-            body = e.read().decode("utf-8", errors="replace")
-            if explicit_unavailable(body):
-                return body
-        raise
+    # Normal public official HTML only; no impersonation, stock API or alternate on challenge.
+    return fetch_public_html(url, REQUEST_TIMEOUT)
 
 def fetch_url_with_retry(url, retries=3, base_delay=2):
     for attempt in range(1, retries + 1):
         try:
             return fetch_url(url)
+        except ScanBlocked:
+            raise
         except HTTPError as e:
             if e.code in (429, 503) and attempt < retries:
                 delay = base_delay * (2 ** (attempt - 1))
@@ -164,29 +138,34 @@ def parse_list_page(html):
     return list(goods.values())
 
 def fetch_list_goods():
-    """翻页拉列表页，返回当轮商品集合 {gid: info}。任何一页失败整轮作废"""
-    result = {}
-    for page in range(1, MAX_PAGES + 1):
-        html = fetch_url_with_retry(f"{LIST_URL}&p={page}")
-        page_goods = parse_list_page(html)
-        logger.info(f"列表第 {page} 页: {len(page_goods)} 个商品 (累计 {len(result) + len(page_goods)})")
-        if not page_goods:
-            break
-        for g in page_goods:
-            result[g["url"]] = g
-        if len(page_goods) < 10:
-            break
-        time.sleep(LIST_PAGE_DELAY)
-    # 按 gid 重组
-    out = {}
-    for g in result.values():
-        gid = g["url"].split("/item/")[1].split("/")[0]
-        out[gid] = g
+    def read_catalog(url, max_pages, require_total=True):
+        out={}; cards=0; first_total=None; expected_last=None
+        for page in range(1,max_pages+1):
+            source=fetch_url_with_retry(f"{url}&p={page}")
+            goods, n, total, last=parse_catalog_cards(source,page,"one after another NICE CLAUP")
+            if require_total and total is None:
+                raise ValueError("目录总数缺失")
+            if page==1:
+                first_total=total
+                expected_last=last
+            elif total!=first_total or last!=expected_last:
+                raise ValueError("目录分页/总数发生波动")
+            cards+=n
+            for gid,info in goods.items():
+                out.setdefault(gid,{**info,"url":f"{BASE_URL}/display/item/{gid}/?b={BRAND}"})
+            if page==last:
+                if first_total is not None and cards!=first_total:
+                    raise ValueError("目录卡片数量不完整")
+                return out
+            time.sleep(LIST_PAGE_DELAY)
+        raise ValueError("目录分页上限，不采用残缺结果")
+    out=read_catalog(LIST_URL,MAX_PAGES)
     return out
 
 # ======================== 详情页：库存真相 ========================
 def parse_item_page(html):
-    """
+    """仅保留旧版解析供诊断；生产库存判断绝不调用此函数。
+
     解析商品详情页，返回 {sku_cd: {"variant":颜色, "size":尺码, "state":"OK"/"OUT"}}
     结构：每个颜色一个 cart_pic__desc__color 标记，其后每个尺码一个 <dl id="skuEvent">
     dt 文本形态："FREE/在庫あり"、"M/在庫なし"、可附 deliveryplan（预约出荷）
@@ -229,28 +208,11 @@ def parse_item_page(html):
     return skus, goods_price
 
 def fetch_item_state(gid):
-    """返回 (skus, goods_price, ITEM_OK/ITEM_TRANSIENT/ITEM_UNAVAILABLE)。"""
-    html = ""
-    for attempt in range(2):
-        try:
-            html = fetch_url_with_retry(f"{BASE_URL}/display/item/{gid}/")
-        except HTTPError as e:
-            logger.warning(f"详情页 HTTP {e.code}: {gid}")
-            return None, 0, ITEM_TRANSIENT
-        except Exception as e:
-            logger.warning(f"详情页抓取失败: {gid} {e}")
-            return None, 0, ITEM_TRANSIENT
-        # 明确日本官方页面提示才算下架，普通空块仍重试。
-        skus, goods_price = parse_item_page(html)
-        if skus:
-            return skus, goods_price, ITEM_OK
-        if explicit_unavailable(html):
-            logger.info(f"日本官网明确不展示: {gid}")
-            return None, 0, ITEM_UNAVAILABLE
-        if attempt == 0:
-            time.sleep(5)
-    t = re.search(r'<title>([^<]{0,50})', html)
-    logger.warning(f"详情页解析为空: {gid} | len={len(html)} | title={t.group(1).strip() if t else '无title'}")
+    skus, price, status = read_buyer_page(f"{BASE_URL}/display/item/{gid}/?b={BRAND}", gid)
+    if status == "LIVE":
+        return skus, price, ITEM_OK
+    if status == "DELISTED":
+        return None, 0, ITEM_UNAVAILABLE
     return None, 0, ITEM_TRANSIENT
 
 # ======================== 通知 ========================
@@ -367,9 +329,11 @@ def _notify_sale(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def _notify_priceup(events):
     if len(events) == 1:
@@ -390,9 +354,11 @@ def _notify_priceup(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def _notify_soldout(events):
     if len(events) == 1:
@@ -404,9 +370,11 @@ def _notify_soldout(events):
         title = f"[nice claup]{len(events)}个SKU卖空"
     body = f'<html><body><h2 style="color:#e74c3c;">🚨 [NICE CLAUP] 商品卖空</h2><p>{len(events)} 个SKU卖空:</p><table style="border-collapse:collapse;">{_event_rows(events, "#e74c3c")}</table></body></html>'
     desp = "### [nice claup] 卖空\n\n" + _event_desp(events)
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def _notify_restock(events):
     if len(events) == 1:
@@ -418,9 +386,11 @@ def _notify_restock(events):
         title = f"[nice claup]{len(events)}个SKU补货"
     body = f'<html><body><h2 style="color:#27ae60;">📦 [NICE CLAUP] 补货通知</h2><p>{len(events)} 个SKU补货:</p><table style="border-collapse:collapse;">{_event_rows(events, "#27ae60")}</table></body></html>'
     desp = "### [nice claup] 补货通知\n\n" + _event_desp(events)
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def _notify_new(events):
     if len(events) == 1:
@@ -432,9 +402,11 @@ def _notify_new(events):
         title = f"[nice claup]{len(events)}个上新"
     body = f'<html><body><h2 style="color:#e67e22;">🆕 [NICE CLAUP] 上新通知</h2><p>{len(events)} 个SKU上新:</p><table style="border-collapse:collapse;">{_event_rows(events, "#e67e22")}</table></body></html>'
     desp = "### [nice claup] 上新通知\n\n" + _event_desp(events)
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def _notify_delisted(events):
     subject = f"⚠️ [nice claup] {len(events)} 款日本官网整款下架（待复核）"
@@ -448,27 +420,20 @@ def _notify_delisted(events):
     send_bark(title, desp)
     return True
 
+def _notify_open(events):
+    subject = f"🔔 [nice claup] {len(events)} 个SKU正式开售"
+    body = f'<html><body><h2>{subject}</h2><table>{_event_rows(events, "#27ae60")}</table></body></html>'
+    return send_email(subject, body)
+
 def notify_events(events):
-    if not events:
-        return True
-    delisted = [e for e in events if e["type"] == "DELISTED"]
-    soldout = [e for e in events if e["type"] == "SOLD_OUT"]
-    restock = [e for e in events if e["type"] == "RESTOCK"]
-    new = [e for e in events if e["type"] == "NEW"]
-    sale = [e for e in events if e["type"] == "SALE"]
-    priceup = [e for e in events if e["type"] == "PRICE_UP"]
-    if new:
-        _notify_new(new)
-    if sale:
-        _notify_sale(sale)
-    if priceup:
-        _notify_priceup(priceup)
-    delisted_sent = not delisted or _notify_delisted(delisted)
-    if soldout:
-        _notify_soldout(soldout)
-    if restock:
-        _notify_restock(restock)
-    return delisted_sent
+    pending=[]
+    for kind, notify in (("NEW", _notify_new), ("SALE", _notify_sale),
+                         ("PRICE_UP", _notify_priceup), ("SOLD_OUT", _notify_soldout),
+                         ("RESTOCK", _notify_restock), ("OPEN", _notify_open), ("DELISTED", _notify_delisted)):
+        batch=[e for e in events if e["type"]==kind]
+        if batch and not notify(batch):
+            pending.extend(batch)
+    return pending
 
 # ======================== 状态管理 ========================
 def load_state():
@@ -501,9 +466,11 @@ def main():
         list_goods = fetch_list_goods()
     except Exception as e:
         logger.warning(f"列表页抓取失败: {e}，本轮作废，保留旧状态")
+        reset_round(load_state(), save_state)
         return
     if len(list_goods) < 10:
         logger.warning(f"列表仅 {len(list_goods)} 商品，数据异常，本轮作废")
+        reset_round(load_state(), save_state)
         return
 
     prev = load_state()
@@ -527,12 +494,17 @@ def main():
 
     for gid in targets:
         info = list_goods.get(gid) or prev_goods.get(gid, {})
-        skus, goods_price, status = fetch_item_state(gid)
+        try:
+            skus, goods_price, status = fetch_item_state(gid)
+        except ScanBlocked:
+            reset_round(prev, save_state)
+            logger.warning("真实购买页验证受阻，停止本轮；不发通知、不改库存")
+            return
         if status != ITEM_OK:
             if gid in prev_goods:
                 # 无论哪种失败都保留最后健康 SKU、名称和价格，不删除监控身份。
                 new_goods_state[gid] = prev_goods[gid]
-            if status == ITEM_UNAVAILABLE:
+            if status == ITEM_UNAVAILABLE and gid not in list_goods:
                 consec_fail = 0
                 if gid not in delisted:
                     newly_unavailable += 1
@@ -566,7 +538,8 @@ def main():
         unavailable_count.pop(gid, None)
         was_delisted = gid in delisted
         delisted.discard(gid)
-        new_prices[gid] = goods_price
+        if goods_price:
+            new_prices[gid] = goods_price
         name = info.get("name", "")
         image = info.get("image", "")
         url = info.get("url", f"{BASE_URL}/display/item/{gid}/")
@@ -596,12 +569,14 @@ def main():
                                    "number": gid, "url": url, "image": image,
                                    "time": datetime.now().isoformat()})
                     logger.info(f"🆕 新SKU: {name} - {label}")
-                elif (old.get("state") == "OUT" or was_delisted) and s["state"] == "OK":
+                elif old.get("state") == "UPCOMING" and s["state"] == "OK":
+                    events.append({"type":"OPEN","product_name":name,"sku":label,"number":gid,"url":url,"image":image,"time":datetime.now().isoformat()})
+                elif (old.get("state") == "OUT" or was_delisted) and s["state"] in ("OK", "UPCOMING"):
                     events.append({"type": "RESTOCK", "product_name": name, "sku": label,
                                    "number": gid, "url": url, "image": image,
                                    "time": datetime.now().isoformat()})
                     logger.info(f"📦 补货: {name} - {label}")
-                elif old.get("state") == "OK" and s["state"] == "OUT":
+                elif old.get("state") in ("OK", "UPCOMING") and s["state"] == "OUT":
                     events.append({"type": "SOLD_OUT", "product_name": name, "sku": label,
                                    "number": gid, "url": url, "image": image,
                                    "time": datetime.now().isoformat()})
@@ -621,7 +596,7 @@ def main():
                     if discount >= 2:
                         events.append({"type": "SALE", "product_name": name, "sku": "全色", "number": gid, "url": url, "image": image, "new_price": goods_price, "discount": f"{discount}%", "compare_txt": f"¥{old_price:,} →", "time": datetime.now().isoformat()})
                         logger.info(f"📉 折扣: {name} ¥{old_price:,}→¥{goods_price:,}")
-            new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": skus}
+            new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": merge_history(prev_skus, skus)}
 
         time.sleep(ITEM_DELAY)
 
@@ -629,31 +604,25 @@ def main():
     # 大量商品同时首次报告不展示也可能是站点异常，和网络失败一样保守回滚。
     if targets and (failed + newly_unavailable) / len(targets) > MAX_ITEM_FAILURE_RATE:
         logger.warning(f"详情页异常率 {(failed + newly_unavailable)}/{len(targets)} 超阈值，本轮作废，保留旧状态")
+        reset_round(prev, save_state)
         return
 
     logger.info(f"本轮完成: {len(targets)} 商品体检, {failed} 失败, {len(events)} 个变化")
 
     if first_run:
         logger.info(f"基线建立完成: {len(new_goods_state)} 商品已记录，下一轮开始正常监控")
-    elif events:
-        if not notify_events(events):
-            # 仅取消本轮未成功发邮件的下架标记，以便下一健康确认轮重新通知。
-            for e in events:
-                if e["type"] == "DELISTED":
-                    delisted.discard(e["number"])
-            logger.warning("下架复核邮件未发送成功，保留待通知状态")
-    else:
-        logger.info("本轮无变化")
-
     seen_goods |= set(new_goods_state.keys())
-    save_state({
-        "_goods": new_goods_state,
-        "_seen_goods": sorted(seen_goods),
-        "_unavailable_count": unavailable_count,
-        "_delisted": sorted(delisted),
-        "_prices": new_prices,
-    })
+    final = {**prev, "_goods": new_goods_state, "_seen_goods": sorted(seen_goods),
+             "_unavailable_count": unavailable_count, "_delisted": sorted(delisted),
+             "_prices": new_prices, "_pending_events":prev.get("_pending_events", [])+events}
+    save_state(final)
+    if not first_run:
+        final["_pending_events"] = notify_events(final["_pending_events"])
+        save_state(final)
     logger.info(f"状态已保存（{len(seen_goods)} 个商品）")
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        close_browser()

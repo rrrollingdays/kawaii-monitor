@@ -13,6 +13,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
+from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards
 from html import unescape
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
@@ -80,42 +81,15 @@ def same_japan_item(requested, final):
             and a.path.startswith("/display/item/") and a.path == b.path)
 
 def fetch_url(url):
-    # 优先 curl_cffi：模拟 Chrome 124 的 TLS/JA3 指纹，防范按客户端指纹的反爬（当前虽是改版误判，保留作纵深防御）
-    if HAS_CURL_CFFI:
-        r = _creq.get(url, impersonate="chrome124", timeout=REQUEST_TIMEOUT,
-                      headers={"Accept-Language": "ja,en;q=0.9",
-                               "Accept": "text/html,application/xhtml+xml,*/*"})
-        if r.status_code >= 400:
-            # PAL 明确下架页实测返回 404，不能把所有 404 都当成下架。
-            if r.status_code in (404, 410) and same_japan_item(url, str(r.url)) and explicit_unavailable(r.text):
-                return r.text
-            raise HTTPError(url, r.status_code, f"HTTP {r.status_code}", None, None)
-        if explicit_unavailable(r.text) and not same_japan_item(url, str(r.url)):
-            raise ValueError("非原商品详情页，不采用下架提示")
-        return r.text
-    # 兜底：本机无 curl_cffi 时走 urllib
-    req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-        "Accept-Language": "ja,en;q=0.9",
-        "Accept": "text/html,*/*"
-    })
-    try:
-        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            if explicit_unavailable(body) and not same_japan_item(url, resp.geturl()):
-                raise ValueError("非原商品详情页，不采用下架提示")
-            return body
-    except HTTPError as e:
-        if e.code in (404, 410) and same_japan_item(url, e.geturl()):
-            body = e.read().decode("utf-8", errors="replace")
-            if explicit_unavailable(body):
-                return body
-        raise
+    # Normal public official HTML only; no impersonation, stock API or alternate on challenge.
+    return fetch_public_html(url, REQUEST_TIMEOUT)
 
 def fetch_url_with_retry(url, retries=3, base_delay=2):
     for attempt in range(1, retries + 1):
         try:
             return fetch_url(url)
+        except ScanBlocked:
+            raise
         except HTTPError as e:
             if e.code in (429, 503) and attempt < retries:
                 delay = base_delay * (2 ** (attempt - 1))
@@ -268,21 +242,12 @@ def parse_item_page(html, expected_gid=None):
     return skus,next((r["price"] for r in skus.values() if r["price"]),0)
 
 def fetch_item_state(gid):
-    for attempt in range(2):
-        try:
-            html = fetch_url_with_retry(f"{BASE_URL}/display/item/{gid}/?b={BRAND}")
-            skus, price = parse_item_page(html, gid)
-        except Exception as e:
-            logger.warning("详情抓取/解析失败 %s: %s",gid,type(e).__name__)
-            return None,0,ITEM_TRANSIENT
-        if skus:
-            return skus,price,ITEM_OK
-        if explicit_unavailable(html):
-            return None,0,ITEM_UNAVAILABLE
-        if attempt == 0:
-            time.sleep(5)
-    logger.warning("详情数据不完整 %s；保留历史",gid)
-    return None,0,ITEM_TRANSIENT
+    skus, price, status = read_buyer_page(f"{BASE_URL}/display/item/{gid}/?b={BRAND}", gid)
+    if status == "LIVE":
+        return skus, price, ITEM_OK
+    if status == "DELISTED":
+        return None, 0, ITEM_UNAVAILABLE
+    return None, 0, ITEM_TRANSIENT
 
 # ======================== 通知 ========================
 def send_email(subject, body_html):
@@ -458,8 +423,12 @@ def sku_label(s):
     return f"{s.get('variant','')} / {s.get('size','')}".strip(" /")
 
 def main():
-    list_goods = fetch_list_goods()
     prev=load_state()
+    try:
+        list_goods = fetch_list_goods()
+    except Exception:
+        reset_round(prev, save_state)
+        raise
     prev_goods=prev.get("_goods",{})
     seen_goods=set(prev.get("_seen_goods",prev_goods))
     first_run=not (seen_goods or prev_goods)
@@ -479,12 +448,17 @@ def main():
     for i,gid in enumerate(targets,1):
         old_item=prev_goods.get(gid,{})
         info=list_goods.get(gid) or old_item or prev.get("_last_catalog",{}).get(gid,{})
-        skus, price, status=fetch_item_state(gid)
+        try:
+            skus, price, status=fetch_item_state(gid)
+        except ScanBlocked:
+            reset_round(prev, save_state)
+            logger.warning("真实购买页验证受阻，停止本轮；不发通知、不改库存")
+            return
         if status != ITEM_OK:
             # 保留完整旧历史；只有明确原页面三轮不展示才报警。
             if old_item:
                 new_goods[gid]=old_item
-            if status == ITEM_UNAVAILABLE:
+            if status == ITEM_UNAVAILABLE and gid not in list_goods:
                 consecutive=0
                 unavailable_ids.append(gid)
                 if gid not in delisted:
@@ -503,6 +477,7 @@ def main():
                     time.sleep(45)
                     consecutive=0
             if (len(failed_ids)+newly_unavailable)/len(targets)>MAX_ITEM_FAILURE_RATE:
+                reset_round(prev, save_state)
                 raise RuntimeError("详情异常率超阈值，保留旧基线，不发通知")
             time.sleep(ITEM_DELAY)
             continue
@@ -528,9 +503,9 @@ def main():
                     events.append(make_event("NEW_SKU",gid,info,sku_label(s),sku_id=sid))
                 elif old.get("state")=="UPCOMING" and s["state"]=="OK":
                     events.append(make_event("OPEN",gid,info,sku_label(s),sku_id=sid))
-                elif (old.get("state")=="OUT" or was_delisted) and s["state"]=="OK":
+                elif (old.get("state")=="OUT" or was_delisted) and s["state"] in ("OK","UPCOMING"):
                     events.append(make_event("RESTOCK",gid,info,sku_label(s),sku_id=sid))
-                elif old.get("state")=="OK" and s["state"]=="OUT":
+                elif old.get("state") in ("OK","UPCOMING") and s["state"]=="OUT":
                     events.append(make_event("SOLD_OUT",gid,info,sku_label(s),sku_id=sid))
                 if old and old.get("price") and s.get("price") and old["price"]!=s["price"]:
                     p0,p1=old["price"],s["price"]
@@ -548,6 +523,7 @@ def main():
                         "image":info.get("image",""),"skus":merged}
         time.sleep(ITEM_DELAY)
     if (len(failed_ids)+newly_unavailable)/len(targets)>MAX_ITEM_FAILURE_RATE:
+        reset_round(prev, save_state)
         raise RuntimeError("详情异常率超阈值，保留旧基线，不发通知")
     if first_run:
         # 基线必须有至少10款健康详情；不将任何已发现历史款误当做次轮新品。
@@ -557,7 +533,7 @@ def main():
         pending=[]
         logger.info("静默基线已建立，首轮不推送")
     else:
-        pending=notify_events(old_pending+events)
+        pending=old_pending+events
     seen_goods |= set(new_goods)
     summary={"observed_at":datetime.now().astimezone().isoformat(),
              "catalog_products":len(list_goods),
@@ -566,10 +542,15 @@ def main():
              "current_catalog_skus":sum(len([s for s in new_goods.get(gid,{}).get("skus",{}).values() if not s.get("missing")]) for gid in list_goods if gid not in failed_ids and gid not in unavailable_ids),
              "transient_failures":failed_ids,"explicit_unavailable":unavailable_ids,
              "event_count":len(events),"pending_count":len(pending)}
-    save_state({"_goods":new_goods,"_seen_goods":sorted(seen_goods),
+    final={"_goods":new_goods,"_seen_goods":sorted(seen_goods),
                 "_unavailable_count":unavailable_count,"_delisted":sorted(delisted),
                 "_prices":prices,"_pending_events":pending,"_last_catalog":list_goods,
-                "_last_coverage":summary})
+                "_last_coverage":summary}
+    save_state(final)
+    if not first_run:
+        final["_pending_events"]=notify_events(pending)
+        final["_last_coverage"]["pending_count"]=len(final["_pending_events"])
+        save_state(final)
     logger.info("状态已保存：%s",json.dumps(summary,ensure_ascii=False))
 
 if __name__=="__main__":
