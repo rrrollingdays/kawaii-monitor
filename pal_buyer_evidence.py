@@ -1,5 +1,8 @@
 """PAL real public buyer-page purchase controls. No stock API, initial in-stock text fallback, browser automation or CAPTCHA bypass."""
 import re
+import os
+import uuid
+import unicodedata
 from urllib.parse import urlsplit
 ROW_SELECTOR = 'dl.cart_inbox, dl#skuEvent'
 UNAVAILABLE = 'この商品は売り切れなどの理由により表示しておりません。'
@@ -64,8 +67,94 @@ def validated_rows(snapshot, gid, requested):
 def merge_history(old, current):
     return {**{sid:dict(s,missing=True) for sid,s in old.items() if sid not in current},
             **{sid:dict(s) for sid,s in current.items()}}
+VARIANT_ABSENCE_KEY = '_variant_absence'
+def clear_variant_absence(state):
+    return {**state, VARIANT_ABSENCE_KEY:{}} if VARIANT_ABSENCE_KEY in state else dict(state)
 def reset_round(state, save):
-    save({**state, '_unavailable_count':{}})
+    save({**clear_variant_absence(state), '_unavailable_count':{}})
+
+def scan_round_id():
+    # A GitHub retry has the same RUN_ID; it cannot constitute another observation.
+    return os.environ.get('GITHUB_RUN_ID') or uuid.uuid4().hex
+
+def option_identity(row):
+    def norm(value):
+        return re.sub(r'\s+', '', unicodedata.normalize('NFKC', str(value or ''))).casefold()
+    color, size = norm(row.get('variant')), norm(row.get('size'))
+    return (color, size) if color and size else None
+
+def ambiguous_variant_identity(old, current):
+    # A known SID must not silently change meaning. A new SID with the same
+    # color/size as an absent historical row may be a replacement, not a sellout.
+    old_labels = {option_identity(row) for sid,row in old.items() if sid not in current}
+    old_labels.discard(None)
+    def format_kind(size):
+        if re.match(r'^\d+(?:\.\d+)?(?:cm)?$',size):return 'numeric'
+        if re.match(r'^(?:xs|s|m|l|xl|xxl|f|free|onesize)$',size):return 'letter'
+        return 'other'
+    # Same-color numeric-vs-letter size may be a naming convention change.
+    for color,size in old_labels:
+        if any((label:=option_identity(row)) and label[0]==color and
+               {format_kind(size),format_kind(label[1])}=={'numeric','letter'}
+               for row in current.values()):
+            return True
+    for sid,row in current.items():
+        identity=option_identity(row)
+        if sid in old:
+            prior=option_identity(old[sid])
+            if prior and identity and prior != identity:return True
+        elif identity and identity in old_labels:
+            return True
+    return False
+
+def reconcile_variant_absence(old, current, prior_counts, round_id, *,
+                              catalog_verified, whole_delisted=False):
+    """Only verified live option tables can establish absent historical variants.
+    Returns (historical rows, next per-SID counts, newly confirmed OUT rows).
+    Caller replaces counts each completed run, so unknown/unobserved rounds reset.
+    """
+    merged=merge_history(old,current)
+    counts={}
+    events={}
+    if not catalog_verified or not getattr(current,'absence_complete',False):
+        return merged,counts,events
+    if not current or ambiguous_variant_identity(old,current) or any(
+            row.get('state') not in ('OK','OUT','UPCOMING') for row in current.values()):
+        return merged,counts,events
+    for sid,row in old.items():
+        if sid in current or not option_identity(row):continue
+        if whole_delisted:
+            # A previously confirmed whole-product delist already notified this SID.
+            merged[sid]=dict(row,missing=True,state='OUT',evidence='PRIOR_WHOLE_DELIST')
+            continue
+        if row.get('state') not in ('OK','UPCOMING'):continue
+        prior=prior_counts.get(sid,{})
+        runs=prior.get('runs',[]) if isinstance(prior,dict) else []
+        if not isinstance(runs,list) or len(runs)>2 or any(not isinstance(r,str) or not r for r in runs) or len(set(runs))!=len(runs):
+            runs=[]
+        runs=list(runs)
+        if round_id not in runs:runs.append(round_id)
+        streak=len(runs)
+        counts[sid]={'streak':streak,'last_run':round_id,'runs':runs}
+        if streak==3:
+            merged[sid]=dict(row,missing=True,state='OUT',evidence='THREE_COMPLETE_OPTION_ABSENCES',absence_runs=runs)
+            events[sid]=merged[sid]
+            counts.pop(sid,None)
+    return merged,counts,events
+
+def variant_absence_note(events, *, html_format=True):
+    """Keep the usual mail table/subject intact; append evidence separately."""
+    lines=[]
+    for e in events:
+        if e.get('stock_hint')!='THREE_COMPLETE_OPTION_ABSENCES':continue
+        sid=e.get('source_sku_id') or e.get('sku_id')
+        if not sid:continue
+        runs=', '.join(str(r) for r in e.get('absence_runs',[]))
+        lines.append(f"{e.get('number','')} / {e.get('sku','')} / 官网SKU {sid} / 3次完整实购页规格缺失（非接口库存） / 核验轮次 {runs}")
+    if not lines:return ''
+    if not html_format:return '\n### 历史规格已连续三轮不存在（待核对预约库存）\n'+'\n'.join('- '+line for line in lines)+'\n'
+    from html import escape
+    return '<p>历史规格已连续三轮不存在（待核对预约库存，国内现货不动）：</p><ul>'+''.join('<li>'+escape(line)+'</li>' for line in lines)+'</ul>'
 
 import urllib.request, urllib.error, html
 from html.parser import HTMLParser
@@ -96,14 +185,75 @@ class RowParser(HTMLParser):
   if self.actions and any(t[0]=='a' for t in self.stack):self.actions[-1][2].append(d)
  def handle_startendtag(self,tag,attrs): self.handle_starttag(tag,attrs); self.handle_endtag(tag)
 def visible_text(t):return re.sub(r'\s+',' ',t).strip()
+class BuyerRows(dict):
+    absence_complete=False
+
+class PurchaseTableWitness(HTMLParser):
+    """Evidence for the exact main buyer options table (not the hidden commonCartBox template)."""
+    def __init__(self):
+        super().__init__(); self.stack=[]; self.tables=0; self.table_closes=0; self.body_closes=0; self.total_real=0; self.rows=[]; self.wrappers=[]; self.valid=True
+    def handle_starttag(self,t,attrs):
+        d=dict(attrs); cl=d.get('class','').split(); ident=d.get('id','')
+        main=any(e['table'] for e in self.stack)
+        real=(t=='dl' and 'cart_inbox' in cl)
+        table=(t=='div' and ident=='details_right' and any(e['tag']=='article' and e['id']=='item' for e in self.stack))
+        if table:self.tables+=1
+        wrap=main and t=='div' and 'cbk_sku_wrapper' in cl and ident!='cbk_sku_wrapper_base'
+        current_wrap=next((e['wrap'] for e in reversed(self.stack) if e['wrap'] is not None),None)
+        if (table or wrap) and ('hidden' in d or d.get('aria-hidden')=='true' or
+                                re.search(r'display\s*:\s*none|visibility\s*:\s*hidden',d.get('style',''),re.I)):
+            self.valid=False
+        if wrap:
+            current_wrap={'rows':0,'color':[],'closed':False};self.wrappers.append(current_wrap)
+        row=None
+        if real:
+            self.total_real+=1
+            if not main or current_wrap is None:self.valid=False
+            else:
+                current_wrap['rows']+=1;row={'sid':[],'wrap':current_wrap,'closed':False};self.rows.append(row)
+        if t=='input' and d.get('name')=='shopSkuCd':
+            current_row=next((e['row'] for e in reversed(self.stack) if e['row'] is not None),None)
+            if current_row is not None:current_row['sid'].append(d.get('value',''))
+        color=bool(current_wrap is not None and 'cart_pic__desc__color' in cl)
+        if t not in VOID:self.stack.append({'tag':t,'id':ident,'table':table,'wrap':current_wrap if wrap else None,'row':row,'color':color})
+    def handle_endtag(self,t):
+        if t=='body':self.body_closes+=1
+        for i in range(len(self.stack)-1,-1,-1):
+            if self.stack[i]['tag']==t:
+                e=self.stack[i]; self.stack=self.stack[:i]
+                if e['table']:self.table_closes+=1
+                for key in ('wrap','row'):
+                    if e[key] is not None:e[key]['closed']=True
+                break
+    def handle_data(self,d):
+        if any(e['color'] for e in self.stack):
+            wrap=next((e['wrap'] for e in reversed(self.stack) if e['wrap'] is not None),None)
+            if wrap is not None:wrap['color'].append(d)
+    def handle_startendtag(self,t,attrs):
+        self.handle_starttag(t,attrs)
+        if t not in VOID:self.handle_endtag(t)
+    def complete(self,rows):
+        if not(self.valid and self.tables==self.table_closes==self.body_closes==1 and self.total_real==len(self.rows)==len(rows) and self.rows):return False
+        if any(not w['closed'] or not w['rows'] or not w['color'] for w in self.wrappers):return False
+        sids=[]
+        for row in self.rows:
+            if not row['closed'] or len(row['sid'])!=1:return False
+            sid=row['sid'][0]; sids.append(sid)
+            color=visible_text(''.join(row['wrap']['color']))
+            if not re.match(r'^カラー\s*[:：]',color):return False
+            label=re.sub(r'^カラー\s*[:：]\s*','',color)
+            if sid not in rows or option_identity({'variant':label,'size':rows[sid]['size']})!=option_identity(rows[sid]):return False
+        return len(sids)==len(set(sids)) and set(sids)==set(rows)
+
 def parse_public_purchase_controls(s,gid,brand):
- rows={}
- for raw in re.findall(r'<dl\b[^>]*(?:cart_inbox|skuEvent)[^>]*>.*?</dl>',s,re.S):
-  if not re.search(r'name="shopSkuCd"\s+value="[^"]+"',raw):continue
+ rows=BuyerRows()
+ # Only real main purchase rows; the explicitly blank skuEvent is a separate template.
+ s=re.sub(r'<!--.*?-->', '', s, flags=re.S)
+ for raw in re.findall(r'<dl\b[^>]*cart_inbox[^>]*>.*?</dl>',s,re.S):
   p=RowParser();p.feed(raw)
   sid=(p.inputs.get('shopSkuCd') or [''])[0]
   ident=(p.inputs.get('parteGoodsId') or [''])[0]
-  if not sid:continue
+  if not sid:return None,'MISSING_REAL_ROW_ID'
   if gid!=ident:return None,'GID_MISMATCH'
   fav=[x for x in p.favorites if x.get('data-sku-cd')==sid]
   if len(fav)!=1:return None,'FAVORITE_ID_UNKNOWN'
@@ -125,8 +275,14 @@ def parse_public_purchase_controls(s,gid,brand):
   else:state,reason='OK','RESERVATION_CONTROL' if any('evt-add-reserve' in a.get('class','') for a in btn) else 'CART_CONTROL'
   price=(p.inputs.get('parteGoodsSalePrice') or ['0'])[0]
   value={'variant':color,'size':size,'state':state,'stock_hint':hint.split('/',1)[-1].strip(),'price':int(price) if price.isdigit() else 0,'shipping':visible_text(' '.join(p.shipping)),'opens_at_jst':visible_text(' '.join(p.future)),'evidence':reason}
-  if sid in rows and rows[sid]!=value:rows[sid]={**value,'state':'UNKNOWN','evidence':'DUPLICATE_CONFLICT'}
-  else:rows[sid]=value
+  if sid in rows:return None,'DUPLICATE_REAL_ROW'
+  rows[sid]=value
+ # Even absent evidence must never be credited to an incomplete real row.
+ if len(re.findall(r'<dl\b[^>]*cart_inbox[^>]*>',s,re.S)) != len(rows):return None,'INCOMPLETE_REAL_ROWS'
+ witness=PurchaseTableWitness()
+ try:
+  witness.feed(s);witness.close();rows.absence_complete=witness.complete(rows)
+ except Exception:rows.absence_complete=False
  return (rows,'LIVE') if rows else (None,'NO_REAL_ROWS')
 
 def challenge(s):

@@ -13,7 +13,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
-from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards
+from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards, scan_round_id, reconcile_variant_absence, ambiguous_variant_identity, clear_variant_absence, VARIANT_ABSENCE_KEY, variant_absence_note
 from html import unescape
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
@@ -392,8 +392,8 @@ def notify_events(events):
             desc += f"日本官网连续 {ITEM_FAIL_CONFIRM} 轮明确商品不展示；以下为历史规格，仅供待复核，不是逐SKU卖空。\n\n"
         if kind in ("SALE","PRICE_UP"):
             desc += "仅公开销售价变化，不代表需要会员或购物车领取的优惠券，也不推断折扣截止时间。\n\n"
-        body = f'<html><body><h2>{icon} [{BRAND_NAME}] {label}</h2><p>{desc}</p><table style="border-collapse:collapse;">{_event_rows(rows,"#c0392b" if kind in ("SOLD_OUT","SALE","DELISTED") else "#27ae60")}</table></body></html>'
-        desc += _event_desp(rows)
+        body = f'<html><body><h2>{icon} [{BRAND_NAME}] {label}</h2><p>{desc}</p><table style="border-collapse:collapse;">{_event_rows(rows,"#c0392b" if kind in ("SOLD_OUT","SALE","DELISTED") else "#27ae60")}</table>{variant_absence_note(batch)}</body></html>'
+        desc += _event_desp(rows)+variant_absence_note(batch,html_format=False)
         if not send_email(subject,body):
             pending.extend(batch)
             continue
@@ -439,6 +439,9 @@ def main():
     targets=sorted(set(list_goods)|seen_goods)
     logger.info("%s：本轮 %d 款（目录 %d 个去重货号）", "首次静默建基线" if first_run else BRAND_NAME,len(targets),len(list_goods))
     events=[]
+    variant_round=scan_round_id()
+    variant_counts={}
+    prior_variants=prev.get(VARIANT_ABSENCE_KEY,{})
     new_goods={}
     prices=dict(prev.get("_prices",{}))
     failed_ids=[]
@@ -454,6 +457,9 @@ def main():
             reset_round(prev, save_state)
             logger.warning("真实购买页验证受阻，停止本轮；不发通知、不改库存")
             return
+        if status == ITEM_OK and ambiguous_variant_identity(old_item.get("skus",{}),skus):
+            status = "UNKNOWN"
+            logger.warning("规格身份疑似替换，本轮保留: %s",gid)
         if status != ITEM_OK:
             # 保留完整旧历史；只有明确原页面三轮不展示才报警。
             if old_item:
@@ -488,8 +494,13 @@ def main():
         if price:
             prices[gid]=price
         old_skus=old_item.get("skus",{})
-        # 保留未再次出现的旧SKU作历史，不能从缺行推断卖空，也不误报重现为新增。
-        merged={sid:dict(s,missing=True) for sid,s in old_skus.items() if sid not in skus}
+        merged,counts,removed=reconcile_variant_absence(
+            old_skus,skus,prior_variants.get(gid,{}),variant_round,
+            catalog_verified=True,whole_delisted=was_delisted)
+        if counts:variant_counts[gid]=counts
+        for sid,old in removed.items():
+            events.append(make_event("SOLD_OUT",gid,info,sku_label(old),sku_id=sid,
+                                     stock_hint="THREE_COMPLETE_OPTION_ABSENCES",absence_runs=old["absence_runs"]))
         price_groups={}
         if not first_run and gid not in seen_goods and not old_item:
             events.append(make_event("NEW_PRODUCT",gid,info,"；".join(sku_label(s) for s in skus.values())))
@@ -545,7 +556,7 @@ def main():
     final={"_goods":new_goods,"_seen_goods":sorted(seen_goods),
                 "_unavailable_count":unavailable_count,"_delisted":sorted(delisted),
                 "_prices":prices,"_pending_events":pending,"_last_catalog":list_goods,
-                "_last_coverage":summary}
+                "_last_coverage":summary,VARIANT_ABSENCE_KEY:variant_counts}
     save_state(final)
     if not first_run:
         final["_pending_events"]=notify_events(pending)

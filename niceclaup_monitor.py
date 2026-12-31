@@ -23,7 +23,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
-from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards
+from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards, scan_round_id, reconcile_variant_absence, ambiguous_variant_identity, clear_variant_absence, VARIANT_ABSENCE_KEY, variant_absence_note
 from html import unescape
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
@@ -368,8 +368,8 @@ def _notify_soldout(events):
     else:
         subject = f"🚨 [nice claup] {len(events)} 个SKU卖空"
         title = f"[nice claup]{len(events)}个SKU卖空"
-    body = f'<html><body><h2 style="color:#e74c3c;">🚨 [NICE CLAUP] 商品卖空</h2><p>{len(events)} 个SKU卖空:</p><table style="border-collapse:collapse;">{_event_rows(events, "#e74c3c")}</table></body></html>'
-    desp = "### [nice claup] 卖空\n\n" + _event_desp(events)
+    body = f'<html><body><h2 style="color:#e74c3c;">🚨 [NICE CLAUP] 商品卖空</h2><p>{len(events)} 个SKU卖空:</p><table style="border-collapse:collapse;">{_event_rows(events, "#e74c3c")}</table>{variant_absence_note(events)}</body></html>'
+    desp = "### [nice claup] 卖空\n\n" + _event_desp(events)+variant_absence_note(events,html_format=False)
     if not send_email(subject, body):
         return False
     send_wechat(title, desp)
@@ -486,6 +486,9 @@ def main():
     logger.info(f"{'首次运行' if first_run else 'niceclaup 启动'}: 本轮体检 {len(targets)} 个商品 (列表发现 {len(list_goods)})")
 
     events = []
+    variant_round = scan_round_id()
+    variant_counts = {}
+    prior_variants = prev.get(VARIANT_ABSENCE_KEY, {})
     new_goods_state = {}
     new_prices = dict(prev.get("_prices", {}))
     failed = 0
@@ -500,6 +503,9 @@ def main():
             reset_round(prev, save_state)
             logger.warning("真实购买页验证受阻，停止本轮；不发通知、不改库存")
             return
+        if status == ITEM_OK and ambiguous_variant_identity(prev_goods.get(gid, {}).get("skus", {}), skus):
+            status = "UNKNOWN"
+            logger.warning("规格身份疑似替换，本轮保留: %s", gid)
         if status != ITEM_OK:
             if gid in prev_goods:
                 # 无论哪种失败都保留最后健康 SKU、名称和价格，不删除监控身份。
@@ -596,7 +602,16 @@ def main():
                     if discount >= 2:
                         events.append({"type": "SALE", "product_name": name, "sku": "全色", "number": gid, "url": url, "image": image, "new_price": goods_price, "discount": f"{discount}%", "compare_txt": f"¥{old_price:,} →", "time": datetime.now().isoformat()})
                         logger.info(f"📉 折扣: {name} ¥{old_price:,}→¥{goods_price:,}")
-            new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": merge_history(prev_skus, skus)}
+            merged, counts, removed = reconcile_variant_absence(
+                prev_skus, skus, prior_variants.get(gid,{}), variant_round,
+                catalog_verified=True, whole_delisted=was_delisted)
+            if counts:variant_counts[gid]=counts
+            for scd, old in removed.items():
+                label=f"{old['variant']} / {old['size']}".strip(" /")
+                events.append({"type":"SOLD_OUT","product_name":name,"sku":label,
+                               "source_sku_id":scd,"number":gid,"url":url,"image":image,
+                               "stock_hint":"THREE_COMPLETE_OPTION_ABSENCES","absence_runs":old["absence_runs"],"time":datetime.now().isoformat()})
+            new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": merged}
 
         time.sleep(ITEM_DELAY)
 
@@ -614,7 +629,7 @@ def main():
     seen_goods |= set(new_goods_state.keys())
     final = {**prev, "_goods": new_goods_state, "_seen_goods": sorted(seen_goods),
              "_unavailable_count": unavailable_count, "_delisted": sorted(delisted),
-             "_prices": new_prices, "_pending_events":prev.get("_pending_events", [])+events}
+             VARIANT_ABSENCE_KEY:variant_counts, "_prices": new_prices, "_pending_events":prev.get("_pending_events", [])+events}
     save_state(final)
     if not first_run:
         final["_pending_events"] = notify_events(final["_pending_events"])
