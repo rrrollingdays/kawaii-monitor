@@ -476,8 +476,11 @@ def load_japan_snapshot(catalog, observations, previous=None, fetch=None, worker
         except Exception as exc:
             logger.warning("商品元数据读取异常；仅保留历史已确认规格: %s (%s)",code,type(exc).__name__)
             if code not in old:
-                return code,None
-            result={**old[code],"variants":{k:{**v,"buyable":None} for k,v in old[code]["variants"].items()}}
+                if not observation.heading:
+                    return code,None
+                result={"name":observation.heading,"url":url,"variants":{},"price":0,"compare":0}
+            else:
+                result={**old[code],"variants":{k:{**v,"buyable":None} for k,v in old[code]["variants"].items()}}
         actual={normalized_label(s): (s,b) for s,b in verified.items()}
         known={}
         for vid,variant in result["variants"].items():
@@ -489,6 +492,14 @@ def load_japan_snapshot(catalog, observations, previous=None, fetch=None, worker
             if observation.identities.get(label)!=vid:
                 continue
             known[vid]={**variant,"buyable":buyable}
+        # A genuinely new, visible rendered variant may not yet exist in stale metadata.
+        # Its exact official variation ID must belong to this product; no cross-colour replacement.
+        labels_in_meta={normalized_label(v["label"]) for v in result["variants"].values()}
+        for label,buyable in verified.items():
+            vid=observation.identities.get(label,"")
+            if (normalized_label(label) not in labels_in_meta and vid not in result["variants"] and vid not in known
+                    and re.fullmatch(re.escape(code)+r"\d+",vid)):
+                known[vid]={"label":label,"buyable":buyable,"image":""}
         if not known:
             return code,None
         return code,{**result,"variants":known}
@@ -635,6 +646,7 @@ def check_japan_stock(state, *, dry_run=False):
                 del updated["pending"][key]
     state[JP_STATE_KEY]=updated
     state["_buyer_page_schedule"]=schedule
+    logger.info("真实买家页覆盖：%s",schedule.get("coverage",{}))
     deliver_japan_pending(updated["pending"],current)
     save_state(state)
     logger.info("日本站真实买家页复核 %d；待送达 %d 条",len(current),len(updated["pending"]))

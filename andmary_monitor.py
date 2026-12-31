@@ -18,7 +18,7 @@ from shopify_delist import confirmed_keys, is_catalog_complete, product_code, re
 from delist_guard import invalidate_round
 from shopify_buyer_page import (catalog_url, collect_catalog_targets, monitor_render_round,
     append_live_history, confirmed_skus, confirmed_rendered_delists,
-    reconcile_rendered_delists, notify_new_skus, cli as buyer_cli)
+    reconcile_rendered_delists, notify_new_skus, notification_key, deliver_verified_pending, cli as buyer_cli)
 from urllib.parse import urlencode
 
 SHOP = "https://andmary.co.jp"
@@ -129,26 +129,20 @@ def send_bark(title, desp):
     return False
 
 def notify_events(events):
-    if not events:
-        return
-    soldout_events = [e for e in events if e["type"] == "SOLD_OUT"]
-    restock_events = [e for e in events if e["type"] == "RESTOCK"]
-    new_events = [e for e in events if e["type"] == "NEW"]
-    new_sku_events = [e for e in events if e["type"] == "NEW_SKU"]
-    if new_sku_events:
-        notify_new_skus("andmary",new_sku_events,send_email)
-    sale_events = [e for e in events if e["type"] == "SALE"]
-    priceup_events = [e for e in events if e["type"] == "PRICE_UP"]
-    if new_events:
-        _notify_new(new_events)
-    if sale_events:
-        _notify_sale(sale_events)
-    if priceup_events:
-        _notify_priceup(priceup_events)
-    if soldout_events:
-        _notify_soldout(soldout_events)
-    if restock_events:
-        _notify_restock(restock_events)
+    """Return only event keys whose existing QQ mail channel confirmed delivery."""
+    delivered=set()
+    handlers={"NEW":_notify_new, "NEW_SKU":lambda batch:notify_new_skus("andmary",batch,send_email),
+              "SALE":_notify_sale,"PRICE_UP":_notify_priceup,"SOLD_OUT":_notify_soldout,"RESTOCK":_notify_restock}
+    for kind,handler in handlers.items():
+        rows=[e for e in events if e["type"]==kind]
+        if not rows:
+            continue
+        try:
+            if handler(rows) is True:
+                delivered.update(notification_key(e) for e in rows)
+        except Exception:
+            logger.exception("通知失败，等待再次核验：%s",kind)
+    return delivered
 
 def _event_rows(events):
     rows = ""
@@ -189,9 +183,10 @@ def _notify_sale(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_priceup(events):
     if len(events) == 1:
@@ -214,9 +209,10 @@ def _notify_priceup(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_soldout(events):
     if len(events) == 1:
@@ -232,9 +228,10 @@ def _notify_soldout(events):
         rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;color:#e74c3c;font-weight:bold;">{e["sku"]}</td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
     body = f'<html><body><h2 style="color:#e74c3c;">🚨 [andmary] 商品卖空告警</h2><p>{len(events)} 个SKU卖空:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
     desp = _event_desp(events, "[andmary] 卖空告警")
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_restock(events):
     if len(events) == 1:
@@ -250,9 +247,10 @@ def _notify_restock(events):
         rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;color:#27ae60;font-weight:bold;">{e["sku"]}</td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
     body = f'<html><body><h2 style="color:#27ae60;">📦 [andmary] 补货通知</h2><p>{len(events)} 个SKU已补货上架:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
     desp = _event_desp(events, "[andmary] 补货通知")
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_new(events):
     if len(events) == 1:
@@ -268,9 +266,10 @@ def _notify_new(events):
         rows += f'<tr><td style="padding:8px;border:1px solid #ddd;">{img_html}</td><td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span></td><td style="padding:8px;border:1px solid #ddd;">{e["sku"]}</td><td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>'
     body = f'<html><body><h2 style="color:#e67e22;">🆕 [andmary] 上新通知</h2><p>{len(events)} 个新商品上架:</p><table style="border-collapse:collapse;">{rows}</table></body></html>'
     desp = _event_desp(events, "[andmary] 上新通知")
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 # ======================== 抓取与解析 ========================
 def fetch_json(url, retries=4, base_delay=5):
@@ -400,6 +399,7 @@ def main():
         logger.warning("目录读取异常，继续历史买家页核对: %s", e)
         raw_products = []
         _delist_catalog_complete = False
+    catalog_handles={p.get("handle") for p in raw_products if p.get("handle")}
     targets = collect_catalog_targets("andmary", raw_products)
     observations, schedule = monitor_render_round("andmary", prev, targets)
     logger.info("真实买家页本轮验证 %d 个目标；其余保留旧库存",len(observations))
@@ -416,6 +416,7 @@ def main():
     is_baseline = not product_states
 
     current = {}
+    actual_prices = {}
     events = []
 
     for p in raw_products:
@@ -427,7 +428,9 @@ def main():
         prev_skus = prev_info.get("skus", {}) if isinstance(prev_info, dict) else {}
         verified = confirmed_skus(observations.get(url), buyable=True)
         info = parse_product(p, {**prev_skus, **verified})
-        if p.get("_historical_rendered"):
+        if not p.get("_historical_rendered") and info.get("price"):
+            actual_prices[url] = info["price"]
+        if p.get("_historical_rendered") or not info.get("price"):
             for field in ("price","compare","image"):
                 info[field] = prev_info.get(field, info[field])
         current[handle] = info if info["skus"] else prev_info
@@ -495,23 +498,27 @@ def main():
             logger.info(f"本轮未扫到，保留旧状态: {old.get('name', h)}")
     final_state["_seen"] = sorted(seen)
     if _delist_catalog_complete:
-        final_state["_last_catalog_handles"] = sorted({p["handle"] for p in raw_products})
+        final_state["_last_catalog_handles"] = sorted(catalog_handles)
         final_state["_last_catalog_coverage"] = {
             "observed_at_utc": datetime.now(timezone.utc).isoformat(),
-            "catalog_count": len(raw_products), "parsed_count": len(current),
+            "catalog_count": len(catalog_handles), "parsed_count": sum(o.page=="LIVE" for o in observations.values()),
         }
     final_state["_buyer_page_schedule"] = schedule
+    logger.info("真实买家页覆盖：%s",schedule.get("coverage",{}))
     if not is_baseline:
         reconcile_rendered_delists(prev, final_state, observations, brand="andmary",
                                   catalog_complete=_delist_catalog_complete,
                                   catalog_targets=targets, logger=logger, send_email=send_email)
+        def price_matches(event):
+            price=actual_prices.get(event["url"])
+            return None if not price else price==event.get("new_price")
+        deliver_verified_pending(prev,final_state,events,observations,notify_events,
+                                 brand="andmary",logger=logger,price_matches=price_matches)
     save_state(final_state)
 
     if is_baseline:
         logger.info(f"首轮基线建立完成: {len(current)} 个商品已记录，本轮不推送任何通知")
-    elif events:
-        notify_events(events)
-    else:
+    elif not events:
         logger.info("本轮无变化")
     logger.info(f"状态已保存（共 {len(final_state) - 1} 个商品，已见 {len(seen)} 个）")
 

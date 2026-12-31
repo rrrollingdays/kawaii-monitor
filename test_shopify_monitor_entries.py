@@ -1,7 +1,8 @@
 """No network, no email, no state writes: execute all five patched production main paths."""
 import unittest
 from unittest.mock import patch
-from shopify_buyer_page import Observation, reconcile_rendered_delists, select_render_targets
+from shopify_buyer_page import (Observation, reconcile_rendered_delists, select_render_targets,
+    deliver_verified_pending, notification_key)
 import pium_monitor
 import bubbles_monitor
 import darich_monitor
@@ -70,6 +71,41 @@ class RealEntryTest(unittest.TestCase):
             state=nxt
             self.assertEqual(len(sent),1 if idx==2 else 0)
         self.assertTrue(state["_buyer_rendered_delist"]["records"]["test"]["confirmed"])
+    def test_stock_mail_failure_keeps_pending_and_requires_fresh_page(self):
+        from logging import getLogger
+        u="https://piumofficial.com/products/test"; e={"type":"SOLD_OUT","url":u,"sku":"A / F","product_name":"a"}
+        sold={u:Observation(u,"LIVE",{"A / F":"SOLD_OUT"})}
+        p={}; f={}; calls=[]
+        deliver_verified_pending(p,f,[e],sold,lambda rows:calls.extend(rows),brand="pium",logger=getLogger("test"))
+        self.assertIn(notification_key(e),f["_buyer_pending"])
+        f2={}; calls.clear()
+        deliver_verified_pending(f,f2,[],{},lambda rows:calls.extend(rows),brand="pium",logger=getLogger("test"))
+        self.assertEqual(calls,[]); self.assertIn(notification_key(e),f2["_buyer_pending"])
+        f3={}
+        deliver_verified_pending(f2,f3,[],sold,lambda rows:{notification_key(x) for x in rows},brand="pium",logger=getLogger("test"))
+        self.assertEqual(f3["_buyer_pending"],{})
+    def test_unsent_new_sku_cannot_be_overtaken_and_retries_current_status(self):
+        from logging import getLogger
+        u="https://andmary.co.jp/products/test";n={"type":"NEW_SKU","url":u,"sku":"A / F","product_name":"a","status":"SOLD_OUT"}
+        r={"type":"RESTOCK","url":u,"sku":"A / F","product_name":"a"}
+        observed={u:Observation(u,"LIVE",{"A / F":"PREORDER"})}; calls=[]; f={}
+        def notify(rows):
+            calls.extend(rows)
+            return {notification_key(x) for x in rows}
+        deliver_verified_pending({},f,[n,r],observed,notify,brand="andmary",logger=getLogger("test"))
+        self.assertEqual([(e["type"],e.get("status")) for e in calls],[("NEW_SKU","PREORDER")])
+        self.assertIn(notification_key(r),f["_buyer_pending"])
+        calls.clear();f2={}
+        deliver_verified_pending(f,f2,[],observed,notify,brand="andmary",logger=getLogger("test"))
+        self.assertEqual([e["type"] for e in calls],["RESTOCK"])
+        self.assertEqual(f2["_buyer_pending"],{})
+    def test_stale_pending_stock_dropped_only_with_opposite_real_ui(self):
+        from logging import getLogger
+        u="https://piumofficial.com/products/test"; e={"type":"SOLD_OUT","url":u,"sku":"A / F","product_name":"a"}
+        p={"_buyer_pending":{notification_key(e):e}};f={}
+        deliver_verified_pending(p,f,[],{u:Observation(u,"LIVE",{"A / F":"PREORDER"})},
+                                 lambda _:self.fail("stale alert sent"),brand="pium",logger=getLogger("test"))
+        self.assertEqual(f["_buyer_pending"],{})
     def test_rotation_and_urgent_confirmation(self):
         old={f"https://piumofficial.com/products/k{i}":{"skus":{"A / F":False}} for i in range(5)}
         x=select_render_targets("pium",old,{},max_targets=2)

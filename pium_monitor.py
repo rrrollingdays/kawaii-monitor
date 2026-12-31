@@ -18,7 +18,7 @@ from shopify_delist import confirmed_keys, is_catalog_complete, product_code, re
 from delist_guard import invalidate_round
 from shopify_buyer_page import (catalog_url, collect_catalog_targets, monitor_render_round,
     append_live_history, confirmed_skus, confirmed_rendered_delists,
-    reconcile_rendered_delists, notify_new_skus, cli as buyer_cli)
+    reconcile_rendered_delists, notify_new_skus, notification_key, deliver_verified_pending, cli as buyer_cli)
 from urllib.parse import urlencode, unquote
 
 # ======================== 配置 ========================
@@ -211,26 +211,20 @@ def send_bark(title, desp):
     return False
 
 def notify_events(events):
-    if not events:
-        return
-    soldout_events = [e for e in events if e["type"] == "SOLD_OUT"]
-    restock_events = [e for e in events if e["type"] == "RESTOCK"]
-    new_events = [e for e in events if e["type"] == "NEW"]
-    new_sku_events = [e for e in events if e["type"] == "NEW_SKU"]
-    if new_sku_events:
-        notify_new_skus("pium",new_sku_events,send_email)
-    sale_events = [e for e in events if e["type"] == "SALE"]
-    priceup_events = [e for e in events if e["type"] == "PRICE_UP"]
-    if new_events:
-        _notify_new(new_events)
-    if sale_events:
-        _notify_sale(sale_events)
-    if priceup_events:
-        _notify_priceup(priceup_events)
-    if soldout_events:
-        _notify_soldout(soldout_events)
-    if restock_events:
-        _notify_restock(restock_events)
+    """Return only event keys whose existing QQ mail channel confirmed delivery."""
+    delivered=set()
+    handlers={"NEW":_notify_new, "NEW_SKU":lambda batch:notify_new_skus("pium",batch,send_email),
+              "SALE":_notify_sale,"PRICE_UP":_notify_priceup,"SOLD_OUT":_notify_soldout,"RESTOCK":_notify_restock}
+    for kind,handler in handlers.items():
+        rows=[e for e in events if e["type"]==kind]
+        if not rows:
+            continue
+        try:
+            if handler(rows) is True:
+                delivered.update(notification_key(e) for e in rows)
+        except Exception:
+            logger.exception("通知失败，等待再次核验：%s",kind)
+    return delivered
 
 def _notify_sale(events):
     if len(events) == 1:
@@ -251,9 +245,10 @@ def _notify_sale(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_priceup(events):
     if len(events) == 1:
@@ -274,9 +269,10 @@ def _notify_priceup(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_soldout(events):
     if len(events) == 1:
@@ -297,9 +293,10 @@ def _notify_soldout(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_restock(events):
     if len(events) == 1:
@@ -320,9 +317,10 @@ def _notify_restock(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_new(events):
     if len(events) == 1:
@@ -343,9 +341,10 @@ def _notify_new(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 # ======================== 状态管理 ========================
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -410,6 +409,7 @@ def main():
 
     new_state = {}
     new_prices = {}
+    actual_prices = {}
     events = []
 
     for p in products:
@@ -442,6 +442,7 @@ def main():
         if cur:
             new_state[url] = {"name": name, "skus": {**prev.get(url, {}).get("skus", {}), **cur}}
         if cur_prices:
+            actual_prices[url] = cur_prices
             new_prices[url] = {**prev.get("_prices", {}).get(url, {}), **cur_prices}
 
         # 主图
@@ -522,9 +523,7 @@ def main():
 
     if first_run:
         logger.info(f"基线建立完成: {len(new_state)} 个商品已记录，下一轮开始正常监控")
-    elif events:
-        notify_events(events)
-    else:
+    elif not events:
         logger.info("本轮无变化")
 
     # 合并旧状态（保留 JSON 异常商品和已下架商品的旧数据，防止误报）
@@ -534,10 +533,16 @@ def main():
     final_state["_seen_urls"] = sorted(seen_urls)
     final_state["_prices"] = {**prev.get("_prices", {}), **new_prices}
     final_state["_buyer_page_schedule"] = schedule
+    logger.info("真实买家页覆盖：%s",schedule.get("coverage",{}))
     if not first_run:
         reconcile_rendered_delists(prev, final_state, observations, brand="pium",
                                   catalog_complete=_delist_catalog_complete,
                                   catalog_targets=targets, logger=logger, send_email=send_email)
+        def price_matches(event):
+            row=actual_prices.get(event["url"],{}).get(event["sku"])
+            return None if row is None else row["price"]==event.get("new_price")
+        deliver_verified_pending(prev,final_state,events,observations,notify_events,
+                                 brand="pium",logger=logger,price_matches=price_matches)
     save_state(final_state)
     logger.info(f"状态已保存（已记录 {len(seen_urls)} 个商品）")
 

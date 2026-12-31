@@ -146,24 +146,34 @@ def classify_snapshot(snapshot, expected_labels=None, *, now=None):
         raise ValueError("now must be timezone aware")
     now=now.astimezone(JST)
     date=launch_date(snapshot.get("dates", []),now)
-    expected = {normalized_label(x): x for x in (expected_labels or [])}
+    expected={}
+    duplicate_expected=set()
+    for label in expected_labels or []:
+        key=normalized_label(label)
+        if key in expected and expected[key]!=label:
+            duplicate_expected.add(key)
+        expected[key]=label
     observed={}
+    observed_labels={}
     duplicate=set()
     for row in snapshot.get("rows",[]):
         label=str(row.get("label") or "").strip()
         key=normalized_label(label)
         if not label or not key or " / " not in key:
             continue
-        if expected and key not in expected:
-            continue
         if key in observed:
             duplicate.add(key)
             continue
         observed[key]=classify_row(row,date)
+        observed_labels[key]=label
     for k in duplicate:
         observed[k]="UNKNOWN"
     if expected:
-        return {name:observed.get(k,"UNKNOWN") for k,name in expected.items()}
+        result={name:("UNKNOWN" if normalized_label(name) in duplicate_expected else observed.get(normalized_label(name),"UNKNOWN"))
+                for name in expected_labels}
+        # Actual extra visible SKU rows are not discarded merely because catalogue metadata is stale.
+        result.update({observed_labels[k]:value for k,value in observed.items() if k not in expected and value!="UNKNOWN"})
+        return result
     return {r["label"]: observed.get(normalized_label(r.get("label")),"UNKNOWN")
             for r in snapshot.get("rows",[]) if r.get("label") and normalized_label(r["label"]) in observed}
 
@@ -306,6 +316,8 @@ def collect_catalog_targets(brand, products):
     """The product API supplies only URL and exact variant identity, never availability."""
     from urllib.parse import quote
     targets={}
+    # Public catalogue timestamps only prioritize new material; never read availability flags.
+    products=sorted(products,key=lambda p:str(p.get("published_at") or p.get("created_at") or ""),reverse=True)
     for p in products:
         handle=str(p.get("handle") or "").strip()
         if not handle or "/" in handle:
@@ -340,14 +352,25 @@ def select_render_targets(brand, previous, catalog, *, max_targets=48):
             meta=rec.get("meta",{})
             if meta.get("url") in targets:
                 urgent.append(meta["url"])
+    pending_events=list(previous.get("_buyer_pending",{}).values())
+    if brand=="chalmiere":
+        pending_events.extend(previous.get("_japan_online_v1",{}).get("pending",{}).values())
+    for e in pending_events:
+        if isinstance(e,dict) and e.get("type") in ("NEW","NEW_SKU","SOLD_OUT","RESTOCK") and e.get("url") in targets:
+            urgent.append(e["url"])
+    urgent=list(dict.fromkeys(urgent))
+    urgent.sort(key=lambda u:(attempts.get(u,0),u))
     # Include every known URL alias with an active withdrawal streak.
     if brand in ("pium","bubbles"):
         from shopify_delist import product_code
         codes={product_code(u,True) for u in urgent}
         urgent=list(dict.fromkeys([*urgent,*[u for u in targets if product_code(u,True) in codes]]))
-    fresh=sorted((u for u in catalog if u not in old),key=lambda u:(attempts.get(u,0),u))
+    rank={u:i for i,u in enumerate(catalog)}
+    fresh=sorted((u for u in catalog if u not in old),key=lambda u:(attempts.get(u,0),rank[u]))
+    recent=sorted(list(catalog)[:max(80,max_targets)],key=lambda u:(attempts.get(u,0),rank[u]))
+    priority=list(dict.fromkeys([*fresh,*recent]))
     rotation=sorted(targets,key=lambda u:(attempts.get(u,0),u))
-    selected=list(dict.fromkeys([*urgent[:max_targets//3],*fresh[:max_targets//3],*rotation]))[:max_targets]
+    selected=list(dict.fromkeys([*urgent[:max_targets//3],*priority[:max_targets//3],*rotation]))[:max_targets]
     return [(url,targets[url]) for url in selected]
 
 
@@ -359,6 +382,7 @@ def monitor_render_round(brand, previous, catalog, *, max_targets=48, budget_sec
     schedule=previous.get("_buyer_page_schedule",{})
     round_no=int(schedule.get("round",0))+1
     attempts=dict(schedule.get("last_attempt",{}))
+    verified_at=dict(schedule.get("last_verified",{}))
     observations={}
     start=time.monotonic()
     def run(reader):
@@ -370,6 +394,8 @@ def monitor_render_round(brand, previous, catalog, *, max_targets=48, budget_sec
             o=reader(url,labels)
             observations[url]=o
             attempts[url]=round_no
+            if o.page=="DELISTED" or (o.page=="LIVE" and o.skus and all(s!="UNKNOWN" for s in o.skus.values())):
+                verified_at[url]=round_no
             if "stop brand run" in o.reason:
                 break
     if probe_page is not None:
@@ -385,7 +411,15 @@ def monitor_render_round(brand, previous, catalog, *, max_targets=48, budget_sec
             finally:
                 context.close()
                 browser.close()
-    return observations,{"round":round_no,"last_attempt":attempts}
+    total_urls=set(state_targets(brand,previous))|set(catalog)
+    coverage={"total_known_routes":len(total_urls),"attempted":len(observations),
+              "live":sum(o.page=="LIVE" for o in observations.values()),
+              "delisted":sum(o.page=="DELISTED" for o in observations.values()),
+              "unknown_pages":sum(o.page=="UNKNOWN" for o in observations.values()),
+              "confirmed_skus":sum(s!="UNKNOWN" for o in observations.values() for s in o.skus.values()),
+              "unknown_skus":sum(s=="UNKNOWN" for o in observations.values() for s in o.skus.values()),
+              "never_fully_verified":len(total_urls-set(verified_at))}
+    return observations,{"round":round_no,"last_attempt":attempts,"last_verified":verified_at,"coverage":coverage}
 
 
 def append_live_history(brand, products, previous, observations):
@@ -403,6 +437,76 @@ def append_live_history(brand, products, previous, observations):
         out.append({"handle":handle,"title":old.get("name",handle),
                     "variants":[{"title":label} for label in labels],"_historical_rendered":True})
     return out
+
+
+def notification_key(event):
+    kind=event["type"]
+    group=("stock" if kind in ("SOLD_OUT","RESTOCK") else "price" if kind in ("SALE","PRICE_UP") else kind)
+    return json.dumps([event["url"], "" if kind=="NEW" else event.get("sku",""),group],ensure_ascii=False,separators=(",",":"))
+
+
+def deliver_verified_pending(previous, final, events, observations, notify, *, brand, logger, price_matches=None):
+    """Persistent at-least-once queue. Stock and SKU notifications retry only after current
+    official buyer evidence; successful QQ delivery is required before removing an event."""
+    pending=dict(previous.get("_buyer_pending",{}))
+    for event in events:
+        pending[notification_key(event)]=event
+    ready=[]
+    pending_new={e.get("url") for e in pending.values() if e.get("type")=="NEW"}
+    pending_sku={(e.get("url"),e.get("sku")) for e in pending.values() if e.get("type")=="NEW_SKU"}
+    from shopify_delist import product_code
+    confirmed=confirmed_rendered_delists(final)
+    for key,e in list(pending.items()):
+        kind=e.get("type")
+        url=e.get("url","")
+        # Do not allow an unsent same-product NEW/NEW_SKU to be overtaken.
+        if kind!="NEW" and url in pending_new:
+            continue
+        if kind in ("SOLD_OUT","RESTOCK") and (url,e.get("sku")) in pending_sku:
+            continue
+        if kind in ("NEW","NEW_SKU","SOLD_OUT","RESTOCK"):
+            if product_code(url,brand in ("pium","bubbles")) in confirmed:
+                del pending[key]
+                continue
+            o=observations.get(url)
+            if o is None or o.page!="LIVE":
+                continue
+            sku=e.get("sku")
+            status=o.skus.get(sku,"UNKNOWN")
+            if kind=="NEW":
+                if status=="UNKNOWN":
+                    sku=next((s for s,v in o.skus.items() if v!="UNKNOWN"),None)
+                    if not sku:
+                        continue
+                    e={**e,"sku":sku}
+            elif status=="UNKNOWN":
+                continue
+            if kind=="SOLD_OUT" and status!="SOLD_OUT" or kind=="RESTOCK" and status not in ("BUYABLE","PREORDER"):
+                # Fresh, positively confirmed opposite state invalidates an unsent old change.
+                del pending[key]
+                continue
+            if kind=="NEW_SKU":
+                e={**e,"status":status}
+        elif kind in ("SALE","PRICE_UP"):
+            current=price_matches(e) if price_matches else None
+            if current is False:
+                del pending[key]
+                continue
+            if current is not True:
+                continue
+        else:
+            continue
+        ready.append(e)
+    delivered=set()
+    if ready:
+        try:
+            delivered=set(notify(ready) or [])
+        except Exception:
+            logger.exception("通知发送异常；保持待发送队列")
+    for key in delivered:
+        pending.pop(key,None)
+    final["_buyer_pending"]=pending
+    logger.info("当前真实库存待发送队列：%d，已确认发送：%d",len(pending),len(delivered))
 
 
 def notify_new_skus(brand, events, send_email):

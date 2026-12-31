@@ -51,6 +51,9 @@ class BuyerStockTests(unittest.TestCase):
     def test_missing_and_duplicate_rows_unknown(self):
         r=snap([row("blue / S","",[("ADD TO BAG",True)]),row("blue / S","Sold out",[])])
         self.assertEqual(classify_snapshot(r,["blue / S","blue / M"],now=NOW),{"blue / S":"UNKNOWN","blue / M":"UNKNOWN"})
+    def test_actual_extra_sku_not_lost_if_catalogue_labels_stale(self):
+        r=snap([row("blue / S","",[("ADD TO BAG",True)]),row("pink / M","Sold out",[("再入荷通知",True)])])
+        self.assertEqual(classify_snapshot(r,["blue / S"],now=NOW),{"blue / S":"BUYABLE","pink / M":"SOLD_OUT"})
     def test_old_sku_unknown_preserve_and_preorder_no_false_soldout(self):
         old={"pink / S":False,"pink / M":False,"black / F":True}
         obs=Observation("x","LIVE",{"pink / S":"PREORDER","pink / M":"UNKNOWN","black / F":"PREORDER"})
