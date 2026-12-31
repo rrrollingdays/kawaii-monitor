@@ -5,6 +5,8 @@ on:
       - 'audit/evelyn-anmille-rendered-20261231'
     paths:
       - 'mycolor_evelyn_anmille_rendered_probe.py'
+      - 'evelyn_monitor.py'
+      - 'anmille_monitor.py'
       - '.github/workflows/audit-evelyn-anmille-rendered.yml'
 permissions:
   contents: read
@@ -15,7 +17,7 @@ jobs:
   smoke:
     if: github.ref == 'refs/heads/audit/evelyn-anmille-rendered-20261231'
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,3 +33,19 @@ jobs:
           python -m playwright install --with-deps chromium
       - name: Read actual rendered public Japanese buyer controls
         run: python mycolor_evelyn_anmille_rendered_probe.py --smoke
+      - name: Read-only real production Evelyn entrypoint, no notifications
+        env:
+          STATE_FILE: evelyn_state.json
+        run: |
+          sha256sum evelyn_state.json anmille_state.json > /tmp/mycolor-state-before
+          python evelyn_monitor.py --rendered-audit
+      - name: Read-only real production AN MILLE entrypoint, no notifications
+        env:
+          STATE_FILE: anmille_state.json
+        run: |
+          python anmille_monitor.py --rendered-audit
+      - name: Verify both original state snapshots unchanged
+        if: always()
+        run: |
+          if test -f /tmp/mycolor-state-before; then sha256sum -c /tmp/mycolor-state-before; fi
+          git diff --exit-code -- evelyn_state.json anmille_state.json
