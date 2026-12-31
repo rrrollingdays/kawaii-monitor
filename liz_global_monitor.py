@@ -115,7 +115,9 @@ def parse_cards(html):
         if not pm:
             continue   # 无价格的卡片（异常/占位），跳过
         price = int(pm.group(1).replace(",", ""))
-        sold = bool(SOLD_RE.search(inner))
+        # A list-card badge (or its absence) does not prove a purchasable SKU.
+        # Official detail access currently requires human verification (403).
+        sold = None
         im = re.search(r'src="(https://cdn\.multilingualcart\.com/[^"\']*goods_img/goods_' + gid + r'[^"\']*)"', inner)
         products[gid] = {
             "name": name,
@@ -419,18 +421,15 @@ def main():
     for gid, info in products.items():
         url = _goods_url(gid)
         prev_info = prev_products.get(gid)
+        info["sold_out"] = prev_info.get("sold_out") if isinstance(prev_info,dict) else None
         if prev_info is None:
             if not is_baseline:
                 events.append({"type": "NEW", "product_name": info["name"], "url": url, "image": info["image"], "extra": f"JPY {info['price']:,}", "time": datetime.now().isoformat()})
                 logger.info(f"🆕 上新: {info['name']}")
             continue
-        # 卖空/补货（商品级）
-        if info["sold_out"] and not prev_info.get("sold_out"):
-            events.append({"type": "SOLD_OUT", "product_name": info["name"], "url": url, "image": info["image"], "extra": f"JPY {info['price']:,}", "time": datetime.now().isoformat()})
-            logger.info(f"🚨 卖空: {info['name']}")
-        elif not info["sold_out"] and prev_info.get("sold_out"):
-            events.append({"type": "RESTOCK", "product_name": info["name"], "url": url, "image": info["image"], "extra": f"JPY {info['price']:,}", "time": datetime.now().isoformat()})
-            logger.info(f"📦 补货: {info['name']}")
+        # Actual buyer detail is currently unverified; no product-card stock
+        # transition may be treated as an overseas availability notification.
+
         # 折扣/回调（商品级价格，JPY）
         old_price = prev_info.get("price", 0)
         new_price = info["price"]
@@ -446,6 +445,7 @@ def main():
                     events.append({"type": "SALE", "product_name": info["name"], "url": url, "image": info["image"], "new_price": new_price, "discount": f"-{drop}%", "extra": f"JPY {old_price:,} → ", "time": datetime.now().isoformat()})
                     logger.info(f"📉 折扣: {info['name']} ¥{old_price:,}→¥{new_price:,}")
 
+    logger.warning("LIZ global实际买家页未验证，库存UNKNOWN并保留旧值，不发卡片推断通知")
     logger.info(f"本轮扫描完成: {len(products)} 个在售/卖空商品, 目录 {len(catalog)}/{len(prev_catalog)} 个, {len(events)} 个变化")
 
     # 已下架商品保留旧状态（卡片布局消失不误报；重新出现时按旧 sold_out 状态触发补货）
