@@ -1,4 +1,4 @@
-name: Read only official public color image fingerprints
+name: Public official exact buyer controls targeted verification
 on:
   push:
     branches:
@@ -8,32 +8,48 @@ on:
 permissions:
   contents: read
 jobs:
-  public-images:
+  targeted:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install Pillow==11.3.0
-      - name: Read official public NJS0005 image fingerprints only
+      - name: Install browser
+        run: |
+          python -m pip install "playwright==1.55.0"
+          python -m playwright install --with-deps chromium
+      - name: Read official public exact product pages only
         run: |
           python - <<'PY'
-          import urllib.request,urllib.error,json,io,time
-          from PIL import Image,ImageOps
-          urls=json.loads("[[\"ピンク\",\"https://static.mycolor.jp/img/post/b192aa7b-b06f-4799-8e5a-e9dda101f24c/38abdb13b383ad73b9f73ec39b1f5c05.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/7b541287-301c-4c3a-9563-bdb79ffdf7c0/93f18955d1142c81e7d40d9a16af62a2.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/55760a4c-03c0-43e5-b68f-fb2948a0464f/6443d662bb345ce4cb8c0350cb32ef65.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/90c40b89-1da4-4c23-9537-62a97b4c4a23/eff565b9057ca14c10f155cc1060da74.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/9b93b6e3-ca86-45b4-8c0d-167e7f50e2d8/2747e10e98b9d53817e29ee19d72304d.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/bafae9d8-9418-49a3-8ad6-05947d23dc82/046ee4fa8a9c66f39952530122bed5fe.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/de2a3ee9-b9a5-4f1f-8d24-ba6838b5701e/3cfb65e21cb506272ed0ff0edf99e427.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/77673556-c6b5-4e25-b368-90f92468850c/db3fd5ed935c9206f1268d875fdd0464.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/601c82dd-ccf7-41f2-bb54-e2f3f1ffd357/54ef65ecee6aa62e0ab2a1e2249688fa.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/e6574180-d29e-4c32-82ae-61fd22bccaef/05ebf78773f8937bf2aac8560cd4fc29.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/45fc30e3-cf5f-4a7f-80ce-3524bc1e7940/7a2abd50984e8eaff9c7adc4398faddd.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/a3718a88-7816-47a6-9ad3-275764ff9756/225dca5dcec62ad3504cb47ac97bbc1a.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/a12f6ca8-1ca9-4b1b-b5da-b1dfbf87a7e9/a1723478157c7895954a6a12c1f0688c.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/e78f48a4-f209-423d-a952-b0c3623e5b22/c193dd0fecb6b3e202b1ce0fdaf14097.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/5c1126b5-84cb-4aaa-a068-441e6dd6c7e7/6443d662bb345ce4cb8c0350cb32ef65.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/60ac5b48-2bd5-48f8-b9d9-b4f63f8c8e78/ebf9eb4040a4226adcedff5a3cabfcd4.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/6c5e02ed-d5b6-4f3e-b088-9925e488b5a9/66c19a98adef53788d027cb1551cb924.jpg\"]]")
-          def hash_i(im):
-              im=im.convert("L").resize((17,16),Image.Resampling.LANCZOS)
-              a=list(im.getdata())
-              return hex(int("".join("1" if a[r*17+c]>a[r*17+c+1] else "0" for r in range(16) for c in range(16)),2))[2:].zfill(64)
-          for color,url in urls:
-              try:
-                  with urllib.request.urlopen(url,timeout=15) as r:
-                      img=ImageOps.exif_transpose(Image.open(io.BytesIO(r.read()))).convert("RGB")
-                  print("PUBLIC_COLOR_IMAGE_HASH",json.dumps([color,url,img.size,hash_i(img),hash_i(img.crop((0,0,img.width,round(img.height*.8))))],ensure_ascii=False),flush=True)
-                  time.sleep(.5)
-              except urllib.error.HTTPError as e:
-                  print("PUBLIC_IMAGE_UNKNOWN",color,url,e.code,flush=True)
-                  if e.code in (403,429):raise
-              except Exception as e:print("PUBLIC_IMAGE_UNKNOWN",color,url,type(e).__name__,flush=True)
+          import asyncio,json
+          from playwright.async_api import async_playwright
+          from mycolor_evelyn_anmille_rendered_probe import read_rendered,READ_DOM,RateLimited
+          products=json.loads("[[\"evelyn\",\"EVG-192\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVG-192_1\"],[\"evelyn\",\"EVE-441\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVE-441_1\"],[\"evelyn\",\"EVE-436\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVE-436_1\"],[\"evelyn\",\"EVE-447\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVE-447_1\"],[\"evelyn\",\"EVM-841\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVM-841_1\"],[\"evelyn\",\"EVG-188\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVG-188_1\"],[\"evelyn\",\"EVG-182\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVG-182_1\"],[\"evelyn\",\"EVE-435\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVE-435_1\"],[\"evelyn\",\"EVM-777-1\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVM-777-1_1\"],[\"An MILLE\",\"ANG-098\",\"https://evelyn.tokyo.jp/item/detail/1_2_ANG-098_1?menu_store_id=3\"],[\"An MILLE\",\"ANY-413\",\"https://evelyn.tokyo.jp/item/detail/1_2_ANY-413_1?menu_store_id=3\"],[\"An MILLE\",\"ANH-023\",\"https://evelyn.tokyo.jp/item/detail/1_2_ANH-023_1/02?menu_store_id=3\"]]")
+          async def main():
+              async with async_playwright() as p:
+                  b=await p.chromium.launch(headless=True)
+                  c=await b.new_context(locale="ja-JP",timezone_id="Asia/Tokyo")
+                  page=await c.new_page()
+                  try:
+                      for brand,code,url in products:
+                          try:
+                              result=await read_rendered(page,url,brand,code)
+                              print("PUBLIC_EXACT_BUYER",json.dumps([brand,code,url,result.get("rows",{})],ensure_ascii=False),flush=True)
+                          except Exception as exc:
+                              print("PUBLIC_EXACT_UNKNOWN",brand,code,repr(exc),flush=True)
+                              if isinstance(exc,RateLimited) or "HTTP 403" in str(exc) or "CAPTCHA" in str(exc):raise
+                              t=await page.title()
+                              body=await page.locator("body").inner_text(timeout=5000)
+                              explicit="ご指定の商品が見つかりませんでした。" in body and "削除されてしまった可能性" in body
+                              print("PUBLIC_EXACT_REMOVAL_EVIDENCE",json.dumps([brand,code,page.url,t,explicit],ensure_ascii=False),flush=True)
+                          await asyncio.sleep(1)
+                  finally:
+                      await c.close()
+                      await b.close()
+          asyncio.run(main())
           PY
