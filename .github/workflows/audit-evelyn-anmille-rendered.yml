@@ -1,55 +1,82 @@
-name: Evelyn AN MILLE rendered buyer read-only smoke audit
+name: Public buyer stock read-only comprehensive audit
 on:
   push:
     branches:
       - 'audit/evelyn-anmille-rendered-20261231'
     paths:
-      - 'mycolor_evelyn_anmille_rendered_probe.py'
-      - 'evelyn_monitor.py'
-      - 'anmille_monitor.py'
       - '.github/workflows/audit-evelyn-anmille-rendered.yml'
 permissions:
   contents: read
 concurrency:
-  group: audit-evelyn-anmille-rendered-20261231
+  group: public-buyer-stock-audit-20261231
   cancel-in-progress: false
 jobs:
-  smoke:
-    if: github.ref == 'refs/heads/audit/evelyn-anmille-rendered-20261231'
+  mycolor-sisters:
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Validate synthetic safety fixtures
-        run: python mycolor_evelyn_anmille_rendered_probe.py
-      - name: Install official browser for isolated smoke test
+      - name: Install official browser
         run: |
           python -m pip install "playwright==1.55.0"
           python -m playwright install --with-deps chromium
-      - name: Read only ANC-1779A current rendered Japanese buyer controls
+      - name: Read only actual official buyer controls for both sister brands sequentially
         run: |
           python - <<'PY'
-          import asyncio,json
-          from playwright.async_api import async_playwright
-          from mycolor_evelyn_anmille_rendered_probe import read_rendered,READ_DOM
-          async def main():
-              async with async_playwright() as p:
-                  b=await p.chromium.launch(headless=True)
-                  c=await b.new_context(locale="ja-JP",timezone_id="Asia/Tokyo")
-                  page=await c.new_page()
-                  try:
-                      r=await read_rendered(page,"https://evelyn.tokyo.jp/item/detail/1_2_ANC-1779A_1?menu_store_id=3","An MILLE","ANC-1779A")
-                      raw=await page.evaluate(READ_DOM)
-                      print("LATEST_ACTUAL_SKU",json.dumps(r["rows"].get("12-04"),ensure_ascii=False),flush=True)
-                      print("LATEST_ACTUAL_BUYER_CONTROL",json.dumps([v for v in raw["rows"] if v["cc"]=="12" and v["sc"]=="04"],ensure_ascii=False),flush=True)
-                      assert r["rows"].get("12-04",{}).get("state") in ("OK","OUT","UPCOMING")
-                  finally:
-                      await c.close()
-                      await b.close()
-          asyncio.run(main())
+          import json
+          import evelyn_monitor as e
+          import anmille_monitor as a
+          from collections import Counter
+          for brand in ("evelyn","anmille"):
+              if brand=="evelyn":
+                  catalog=e.discover_cards()
+                  current,errors=e.scan_items(catalog)
+              else:
+                  catalog,cards=a.discover(lambda url:a.fetch_html(url,retries=1))
+                  current,errors=a.scan_items(catalog)
+              for c,p in current.items():
+                  if brand=="evelyn":
+                      rows=[[k,x["color_name"],x["size"],x["state"],x.get("opens_at_jst","")] for k,x in p["rendered_states"].items()]
+                      url=p["official_url"]
+                  else:
+                      rows=[[k,x["label"],x["size"],x["state"],x.get("opens_at_jst","")] for k,x in p["skus"].items()]
+                      url=p["url"]
+                  print("PUBLIC_BUYER_STATE",json.dumps([brand,c,url,rows],ensure_ascii=False,separators=(",",":")),flush=True)
+              print("PUBLIC_BUYER_COVERAGE",json.dumps([brand,len(catalog),len(current),errors],ensure_ascii=False),flush=True)
+              if any("HTTP 429" in str(x) or "HTTP 403" in str(x) or "CAPTCHA" in str(x) or "scan stopped safely" in str(x) for x in errors.values()):
+                  raise RuntimeError("official access limited; no further sibling scan")
+          PY
+  honey-public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install official browser
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install chromium --with-deps
+      - name: Read only HoneymeW actual official buyer controls
+        run: |
+          python - <<'PY'
+          import honeymew_monitor as h
+          import json
+          products=h.fetch_all_products()
+          previous=json.load(open("honeymew_state.json",encoding="utf-8"))
+          specs=h.make_render_specs(products,previous)
+          result=h.scan_rendered(specs,workers=4,budget=690)
+          for root,v in result.items():
+              print("HONEY_PUBLIC_BUYER_STATE",json.dumps([root,v.get("code"),v.get("page_state"),v.get("rows",{})],ensure_ascii=False,separators=(",",":")),flush=True)
+          print("HONEY_PUBLIC_COVERAGE",json.dumps([len(specs),len(result)],ensure_ascii=False),flush=True)
           PY
