@@ -7919,12 +7919,12 @@
     "11621300101": {
      "variant": "アイボリー",
      "size": "S",
-     "state": "OK",
-     "stock_hint": "残り1点 シューズ22.5cm 相当",
+     "state": "OUT",
+     "stock_hint": "在庫なし シューズ22.5cm 相当",
      "price": 4950,
      "shipping": "",
      "opens_at_jst": "",
-     "evidence": "CART_CONTROL"
+     "evidence": "RESTOCK_CONTROL"
     },
     "11621300102": {
      "variant": "アイボリー",
@@ -9221,16 +9221,6 @@
    "url": "https://www.palcloset.jp/display/item/BLC1062405A0002/?b=bellecharme",
    "image": "https://contents.palcloset.jp/static/images/item/360/752076_3088508_1.jpg",
    "skus": {
-    "30160779": {
-     "variant": "アイボリー",
-     "size": "F",
-     "state": "OK",
-     "stock_hint": "残り1点 レディースS, M 相当",
-     "price": 9240,
-     "shipping": "",
-     "opens_at_jst": "",
-     "evidence": "CART_CONTROL"
-    },
     "30160781": {
      "variant": "グレー",
      "size": "F",
@@ -9250,6 +9240,16 @@
      "shipping": "",
      "opens_at_jst": "",
      "evidence": "CART_CONTROL"
+    },
+    "30160779": {
+     "variant": "アイボリー",
+     "size": "F",
+     "state": "OUT",
+     "stock_hint": "在庫なし レディースS, M 相当",
+     "price": 9240,
+     "shipping": "",
+     "opens_at_jst": "",
+     "evidence": "RESTOCK_CONTROL"
     }
    }
   },
@@ -14717,14 +14717,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-31T05:44:18.396282+00:00",
+  "observed_at": "2026-12-31T06:08:16.804884+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 1,
+  "event_count": 2,
   "pending_count": 0
  }
 }
