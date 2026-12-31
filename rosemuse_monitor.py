@@ -511,35 +511,32 @@ def save_state(state):
 
 
 def scoped_buyer_observations(raw_products, previous, cursor):
-    # User's existing shop codes are a private environment scope, not public repo content.
-    scope={x.upper() for x in re.split(r"[,\s]+",os.environ.get("ROSE_TRACKED_CODES","").strip()) if x}
-    if not scope:
-        logger.error("ROSE_TRACKED_CODES未配置：库存未知，不从Woo接口替代")
-        return {},0,False
+    # Preserve original full brand catalogue and historical inventory scope.
+    # Woo metadata only discovers public routes; never use its availability.
     routes={}
     for pid,old in previous.items():
         if pid.startswith("_") or not isinstance(old,dict):continue
-        code=str(old.get("sku") or "").upper()
-        if code in scope:
-            routes.setdefault(code,set()).add(pid)
-        for v in (old.get("variants") or {}).values():
-            vc=str(v.get("sku") or "").upper()
-            if vc in scope:routes.setdefault(vc,set()).add(pid)
+        code=str(old.get("sku") or "").strip()
+        if code and (old.get("in_stock") is True or any(v.get("in_stock") is True for v in (old.get("variants") or {}).values())):
+            routes[pid]=code
     for item in raw_products:
-        code=str(item.get("sku") or "").upper()
-        if code in scope:routes.setdefault(code,set()).add(str(item.get("id") or ""))
-    ordered=sorted(scope);start=int(cursor)%len(ordered)
-    batch=ordered[start:start+max(1,min(156,int(os.environ.get("ROSE_BUYER_BATCH","20"))))]
+        code=str(item.get("sku") or "").strip();pid=str(item.get("id") or "")
+        if code and re.fullmatch(r"[1-9][0-9]*",pid):
+            routes[pid]=code
+    ordered=sorted(routes,key=lambda p:int(p))
+    if not ordered:return {},0,False
+    start=int(cursor)%len(ordered)
+    # One isolated browser; rotating coverage rather than hammering the entire
+    # brand at once. Unknown/out-of-batch SKUs retain their previous state.
+    limit=max(1,min(150,int(os.environ.get("ROSE_BUYER_BATCH","100"))))
+    batch=ordered[start:start+limit]
     actual={};restricted=False
     try:
         with PublicChrome() as ch:
             ch.cdp.call("Network.enable")
             ch.cdp.call("Network.setBlockedURLs",{"urls":["*.jpg*","*.jpeg*","*.png*","*.webp*","*.gif*","*.mp4*","*.woff*"]})
-            for code in batch:
-                ids=routes.get(code,set())
-                if len(ids)!=1:logger.warning("Rosé精确商品route不唯一/缺失：%s",code);continue
-                pid=next(iter(ids))
-                if pid in actual:continue
+            for pid in batch:
+                code=routes[pid]
                 try:
                     obs=rose_observe(ch,code,pid)
                     if obs.get("rows"):actual[pid]=obs
@@ -549,11 +546,16 @@ def scoped_buyer_observations(raw_products, previous, cursor):
                 time.sleep(.8)
     except Exception as exc:
         restricted=True;logger.warning("Rosé实际买家浏览器无法继续，保留旧库存: %s",exc)
+    logger.info("Rosé实际公开购买页范围=%s，本批=%s，已核=%s",len(ordered),len(batch),len(actual))
     return actual,(start+len(batch))%len(ordered) if not restricted else start,restricted
 
 
 def merge_actual_variants(old, observation, product_code):
     old_variants=old.get("variants") or {}
+    if observation.get("simple"):
+        whole=observation.get("whole")
+        stock=whole in (BUYABLE,PREORDER) if whole in (BUYABLE,PREORDER,SOLD_OUT) else old.get("in_stock")
+        return dict(old_variants),stock,[]
     variants=dict(old_variants)
     changes=[]
     obs_code=observation.get("code","")
