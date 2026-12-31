@@ -225,7 +225,7 @@ def reconcile(prev,catalog,current,errors,absent=absent_confirmation):
     seen=set(prev.get("seen",old))
     goods=dict(old); counts=dict(prev.get("absent_count",{})); delisted=set(prev.get("delisted",[]))
     ev=[]
-    if len(current)<max(10,int(len(catalog)*.85)) or (old and len(catalog)<len(prev.get("last_catalog",catalog))*.75):
+    if any("scan stopped safely" in x or "HTTP 429" in x or "HTTP 403" in x for x in errors.values()) or len(current)<max(10,int(len(catalog)*.85)) or (old and len(catalog)<len(prev.get("last_catalog",catalog))*.75):
         raise ValueError("coverage too low: no state/notifications")
     for c,p in current.items():
         was_delisted=c in delisted
@@ -266,13 +266,13 @@ def main():
         current,errors=scan_items(catalog)
         previous=load().get("goods",{})
         audit_summary("An MILLE",catalog,current,errors,previous,stock_view)
+        if errors:raise RuntimeError("Read-only audit incomplete; unknowns retained")
         for c in sorted(set(previous)-set(catalog)):
             try:
                 if absent_confirmation(previous[c]):print("PUBLIC_EXPLICIT_ABSENT_CANDIDATE",c,flush=True)
             except Exception as exc:
                 print("UNKNOWN_ABSENCE",c,str(exc),flush=True)
                 if "429" in str(exc) or "403" in str(exc):break
-        if errors:raise RuntimeError("Read-only audit incomplete; unknowns retained")
         return
     recipients=resolve_recipients()
     if len(recipients)!=1 or not recipients[0].lower().endswith("@qq.com"):
