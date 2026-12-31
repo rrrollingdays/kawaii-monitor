@@ -1,7 +1,8 @@
 import unittest
 from datetime import datetime
 from shopify_buyer_page import (JST, Observation, advance_delist, classify_snapshot,
-                                classify_row, launch_date, reconcile_skus, exact_route)
+                                classify_row, launch_date, reconcile_skus, exact_route,
+                                state_targets, advance_delist_record)
 
 NOW = datetime(2026,12,31,22,10,tzinfo=JST)
 def row(label,text,actions):
@@ -71,6 +72,24 @@ class BuyerStockTests(unittest.TestCase):
         o["b"]=Observation("b","LIVE",{})
         self.assertEqual(advance_delist(2,o,aliases,catalog_complete=True),(0,False))
         self.assertEqual(advance_delist(2,o,aliases,catalog_complete=False),(0,False))
+    def test_distinct_round_ids_and_no_repeat_notification(self):
+        o={"a":Observation("a","DELISTED",{})}
+        r,yes=advance_delist_record({},o,["a"],catalog_complete=True,round_id="run1")
+        self.assertEqual(r["count"],1); self.assertFalse(yes)
+        r,yes=advance_delist_record(r,o,["a"],catalog_complete=True,round_id="run1")
+        self.assertEqual(r["count"],1); self.assertFalse(yes)
+        r,yes=advance_delist_record(r,o,["a"],catalog_complete=True,round_id="run2")
+        self.assertFalse(yes)
+        r,yes=advance_delist_record(r,o,["a"],catalog_complete=True,round_id="run3")
+        self.assertTrue(yes)
+        r,yes=advance_delist_record(r,o,["a"],catalog_complete=True,round_id="run4")
+        self.assertFalse(yes)
+    def test_historical_job_identity_and_andmary_bookings_excluded(self):
+        data={"am010227":{"name":"来店予約","skus":{"A / B":True}},
+              "am2224":{"name":"Agnes knit tops","skus":{"white / F":False}}}
+        self.assertEqual(state_targets("andmary",data),{"https://andmary.co.jp/products/am2224":{"white / F":False}})
+        c={"_japan_online_v1":{"products":{"ABC":{"url":"https://shop.axesfemme.com/p","variants":{"x":{"label":"赤 / F","buyable":True}}}}}}
+        self.assertEqual(state_targets("chalmiere",c),{"https://shop.axesfemme.com/p":{"赤 / F":True}})
     def test_exact_route(self):
         self.assertTrue(exact_route("pium","https://piumofficial.com/products/test","https://piumofficial.com/products/test"))
         self.assertFalse(exact_route("pium","https://piumofficial.com/products/test","https://piumofficial.com/collections/all"))
