@@ -55,12 +55,14 @@ def grl_selected_status(observation):
     selected_text = observation.get("label", "").strip()
     links = [c for c in observation.get("links", []) if c.get("visible") and not c.get("disabled")]
     buys = [c for c in links if "add-cart-button" in c.get("classes", [])
-            and c.get("text") == "カートに入れる"]
+            and c.get("text") in {"カートに入れる","予約する"}]
     notices = [c for c in links if "switch-restock-notice" in c.get("classes", [])
                and c.get("variant") == observation.get("selected")
                and c.get("text", "").startswith("再入荷通知を受け取る")]
-    if selected_text.endswith("/在庫あり") and len(buys) == 1 and not notices:
+    if selected_text.endswith("/在庫あり") and len(buys) == 1 and not notices and buys[0]["text"]=="カートに入れる":
         return BUYABLE
+    if "/予約販売" in selected_text and "入荷予定" in selected_text and len(buys)==1 and not notices:
+        return PREORDER
     if selected_text.endswith("/在庫なし") and len(notices) == 1 and not buys:
         return SOLD_OUT
     return UNKNOWN
