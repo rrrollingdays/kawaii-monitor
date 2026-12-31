@@ -17,6 +17,9 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from delist_html_evidence import fetch_evidence, evidence_kind
+from buyer_headless_adapters import grl_observe
+from public_buyer_chrome import PublicChrome, AccessRestricted
+from buyer_page_evidence import BUYABLE, PREORDER, SOLD_OUT, UNKNOWN, whole_product_status
 
 BASE = "https://www.grail.bz"
 LIST_URL = BASE + "/disp/itemlist/?page={page}"
@@ -125,21 +128,31 @@ def send_bark(title, desp):
     return False
 
 def notify_events(events):
-    if not events:
-        return
-    for etype, fn in [
-        ("NEW", _notify_new), ("SALE", _notify_sale), ("PRICE_UP", _notify_priceup),
-        ("SOLD_OUT", _notify_soldout), ("RESTOCK", _notify_restock),
-    ]:
-        group = [e for e in events if e["type"] == etype]
+    sent=set()
+    for etype, fn in [("NEW",_notify_new),("SALE",_notify_sale),("PRICE_UP",_notify_priceup),
+                      ("SOLD_OUT",_notify_soldout),("RESTOCK",_notify_restock)]:
+        group=[e for e in events if e["type"]==etype]
         if group:
-            fn(group)
+            try:
+                if fn(group) is True:sent.add(etype)
+            except Exception:logger.exception("邮件失败：%s",etype)
+    return sent
+
+
+def flush_buyer_outbox(state):
+    queue=state.get("_event_outbox",[])
+    if not queue:return
+    sent=notify_events(queue)
+    state["_event_outbox"]=[e for e in queue if e.get("type") not in sent]
+    save_state(state)
+
 
 def _event_desp(events, heading):
     desp = f"### {heading}\n\n"
     for e in events:
         code_line = f"- 货号: {e['code']}\n" if e.get("code") else ""
-        desp += f"**{e['product_name']}**\n{code_line}- [查看商品]({e['url']})\n"
+        sku_line = f"- SKU: {e['sku']}\n" if e.get("sku") else ""
+        desp += f"**{e['product_name']}**\n{code_line}{sku_line}- [查看商品]({e['url']})\n"
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
@@ -150,6 +163,7 @@ def _rows(events):
     for e in events:
         img = f'<img src="{e["image"]}" style="max-width:110px;max-height:140px;border:1px solid #ddd;">' if e.get("image") else ""
         code = f'<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span>' if e.get("code") else ""
+        if e.get("sku"):code += f'<br>SKU: {e["sku"]}'
         rows += (f'<tr><td style="padding:8px;border:1px solid #ddd;">{img}</td>'
                  f'<td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}{code}</td>'
                  f'<td style="padding:8px;border:1px solid #ddd;"><a href="{e["url"]}">查看</a></td></tr>')
@@ -166,13 +180,15 @@ def _simple_notify(events, emoji, label, heading, color):
     body = (f'<html><body><h2 style="color:{color};">{emoji} [GRL] {heading}</h2>'
             f'<p>{len(events)} 个商品:</p><table style="border-collapse:collapse;">{_rows(events)}</table></body></html>')
     desp = _event_desp(events, f"[GRL] {heading}")
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent=send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
-def _notify_soldout(events): _simple_notify(events, "🚨", "卖空", "卖空告警", "#e74c3c")
-def _notify_restock(events): _simple_notify(events, "📦", "补货", "补货通知", "#27ae60")
-def _notify_new(events):     _simple_notify(events, "🆕", "上新", "上新通知", "#e67e22")
+def _notify_soldout(events): return _simple_notify(events, "🚨", "卖空", "卖空告警", "#e74c3c")
+def _notify_restock(events): return _simple_notify(events, "📦", "补货", "补货通知", "#27ae60")
+def _notify_new(events):     return _simple_notify(events, "🆕", "上新", "上新通知", "#e67e22")
 
 def _price_notify(events, label, emoji, color):
     if len(events) == 1:
@@ -186,6 +202,7 @@ def _price_notify(events, label, emoji, color):
     for e in events:
         img = f'<img src="{e["image"]}" style="max-width:110px;max-height:140px;border:1px solid #ddd;">' if e.get("image") else ""
         code = f'<br><span style="color:#999;font-size:12px;">货号: {e["code"]}</span>' if e.get("code") else ""
+        if e.get("sku"):code += f'<br>SKU: {e["sku"]}'
         rows += (f'<tr><td style="padding:8px;border:1px solid #ddd;">{img}</td>'
                  f'<td style="padding:8px;border:1px solid #ddd;">{e["product_name"]}{code}</td>'
                  f'<td style="padding:8px;border:1px solid #ddd;">{e.get("compare_txt","")}</td>'
@@ -196,12 +213,14 @@ def _price_notify(events, label, emoji, color):
     desp = f"### [GRL] 价格{label}\n\n"
     for e in events:
         desp += f"**{e['product_name']}**\n- 货号: {e['code']}\n- {e.get('compare_txt','')} → **¥{e['new_price']:,}**（{e['discount']}）\n- [查看商品]({e['url']})\n\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent=send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
-def _notify_sale(events):    _price_notify(events, "降价", "📉", "#c0392b")
-def _notify_priceup(events): _price_notify(events, "涨价", "📈", "#27ae60")
+def _notify_sale(events):    return _price_notify(events, "降价", "📉", "#c0392b")
+def _notify_priceup(events): return _price_notify(events, "涨价", "📈", "#27ae60")
 
 # ======================== 抓取与解析 ========================
 def fetch_html(url, retries=4, base_delay=5):
@@ -335,139 +354,125 @@ def load_state():
     return {}
 
 def save_state(state):
-    try:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)
-    except Exception as e:
-        logger.error(f"保存状态失败: {e}")
+    tmp=STATE_FILE+".tmp"
+    with open(tmp,"w",encoding="utf-8") as f:
+        json.dump(state,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
+    os.replace(tmp,STATE_FILE)
 
-# ======================== 主逻辑 ========================
+
 def main():
-    if "--test-notify" in sys.argv:
-        url = PRODUCT_URL.format(code="th0731119")
-        _img = "https://cdn.grail.bz/images/goods/l/tr697/tr697_v12.jpg"
-        notify_events([
-            {"type": "SOLD_OUT", "product_name": "【测试-卖空】", "code": "th0731119", "url": url, "image": _img},
-            {"type": "RESTOCK", "product_name": "【测试-补货】", "code": "zr14861134", "url": url, "image": _img},
-            {"type": "NEW", "product_name": "【测试-上新】", "code": "pp2461119", "url": url, "image": _img},
-            {"type": "SALE", "product_name": "【测试-降价】", "code": "dr6641719", "url": url, "image": _img, "new_price": 1299, "discount": "35%", "compare_txt": "~~¥1,999~~ →"},
-            {"type": "PRICE_UP", "product_name": "【测试-涨价】", "code": "pm619a1119", "url": url, "image": _img, "new_price": 1999, "discount": "12%", "compare_txt": "¥1,799 →"},
-        ])
-        return
-
+    # Original full GRL catalogue remains discovery scope, but catalogue
+    # soldout flags are never stock evidence. Actual buyer routes are rotated
+    # in bounded batches; private seller product lists are not stored in repo.
+    prev=load_state()
+    prev_codes={k:v for k,v in prev.items() if not k.startswith("_") and isinstance(v,dict)}
+    baseline=not prev_codes
     try:
-        products = discover_products()
+        products=discover_products()
     except Exception:
-        logger.exception("商品目录读取失败，保留旧状态")
-        invalidate_round(load_state(), save_state)
-        return
+        logger.exception("GRL目录读取失败，保留旧库存")
+        invalidate_round(prev,save_state);return
     if not products:
-        logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
-        invalidate_round(load_state(), save_state)
-        return
-
-    prev = load_state()
-    prev_codes = {k: v for k, v in prev.items() if not k.startswith("_") and isinstance(v, dict)}
-    is_baseline = not prev_codes
-
-    confirmed = confirmed_keys(prev)
-    events = []
-    now = datetime.now().isoformat()
-    current = {}
-
-    for code, it in products.items():
-        url = PRODUCT_URL.format(code=code)
-        current[code] = {"name": it["name"], "price": it["price"], "soldout": it["soldout"], "image": it["image"]}
-        p = prev_codes.get(code)
-        recovered = style_code(code, it) in confirmed
-        if p is None:
-            if not is_baseline:
-                if recovered:
-                    if not it["soldout"]:
-                        events.append({"type": "RESTOCK", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "time": now})
-                else:
-                    events.append({"type": "NEW", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "time": now})
-                    logger.info(f"🆕 上新: {it['name']} ({code})")
-            continue
-        # 卖空/补货
-        was_sold = recovered or bool(p.get("soldout", 0))
-        now_sold = bool(it["soldout"])
-        if now_sold and not was_sold:
-            events.append({"type": "SOLD_OUT", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "time": now})
-            logger.info(f"🚨 卖空: {it['name']} ({code})")
-        elif was_sold and not now_sold:
-            events.append({"type": "RESTOCK", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "time": now})
-            logger.info(f"📦 补货: {it['name']} ({code})")
-        # 价格
-        old_price = p.get("price", 0)
-        new_price = it["price"]
-        if old_price and new_price and new_price != old_price:
-            if new_price > old_price:
-                rise = round((new_price / old_price - 1) * 100)
-                if rise >= 2:
-                    events.append({"type": "PRICE_UP", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "new_price": new_price, "discount": f"+{rise}%", "compare_txt": f"¥{old_price:,} →", "time": now})
-            else:
-                drop = round((1 - new_price / old_price) * 100)
-                if drop >= 2:
-                    events.append({"type": "SALE", "product_name": it["name"], "code": code, "url": url, "image": it["image"], "new_price": new_price, "discount": f"-{drop}%", "compare_txt": f"~~¥{old_price:,}~~ →", "time": now})
-
-    logger.info(f"本轮扫描完成: {len(current)} 个商品, {len(events)} 个变化")
-
-    # 未扫到的商品保留旧状态（避免分页抖动导致状态丢失）
-    final_state = {k: v for k, v in prev.items() if k.startswith("_")}
-    for code, info in current.items():
-        final_state[code] = info
-    for code, old in prev_codes.items():
-        if code not in final_state:
-            final_state[code] = old
-    if not is_baseline and CATALOG_COMPLETE:
-        live_styles = {style_code(code, item) for code, item in current.items()} - {""}
-        all_candidates = candidate_styles(prev_codes, current)
-        previous_live = set(prev.get("_grl_delist_catalog", []))
-        recent = (set(prev.get("_grl_delist_recent", [])) | (previous_live - live_styles)) - live_styles
-        final_state["_grl_delist_catalog"] = sorted(live_styles)
-        final_state["_grl_delist_recent"] = sorted(recent)
-        candidates = {key: all_candidates[key] for key in recent if key in all_candidates}
-        # Bound migration separately: only one historical absent style per
-        # healthy round and complete a genuine streak before rotating.
-        rows = prev.get("_delist", {}).get("records", {})
-        legacy = sorted(key for key in all_candidates if key not in recent
-                        and not (rows.get(key, {}).get("confirmed") and
-                                 not rows.get(key, {}).get("pending")))
-        cursor = prev.get("_grl_delist_legacy_cursor", "")
-        ongoing = [key for key in legacy if rows.get(key, {}).get("streak") or
-                   rows.get(key, {}).get("pending")]
-        recent_pending = sum(not rows.get(key, {}).get("confirmed") or
-                             rows.get(key, {}).get("pending") for key in candidates)
-        if legacy and recent_pending < 12:
-            key = ongoing[0] if ongoing else next((key for key in legacy if key > cursor), legacy[0])
-            candidates[key] = all_candidates[key]
-            final_state["_grl_delist_legacy_cursor"] = key
-        logger.info("GRL 下架历史待核: %s（每轮最多1个），近期缺失: %s",
-                    len(legacy), len(recent))
-        reconcile_delists(prev, final_state,
-                          live_keys=live_styles, candidates=candidates, probe=probe_delisted,
-                          send_email=send_email, brand="grl", logger=logger, max_probes=12)
-    elif is_baseline and CATALOG_COMPLETE:
-        final_state["_grl_delist_catalog"] = sorted(
-            {style_code(code, item) for code, item in current.items()} - {""})
-    elif not is_baseline:
-        # Incomplete pages may still positively identify a returned style;
-        # they may never increment any absence streak.
-        reconcile_delists(prev, final_state,
-                          live_keys={style_code(code, item) for code, item in current.items()} - {""},
-                          candidates={}, probe=probe_delisted, send_email=send_email,
-                          brand="grl", logger=logger, max_probes=0)
-        logger.warning("GRL 本轮分页数量未完整一致，暂停整款下架检查（普通库存事件不变）")
-    save_state(final_state)
-
-    if is_baseline:
-        logger.info(f"首轮基线建立完成: {len(current)} 个商品已记录，本轮不推送任何通知")
-    elif events:
-        notify_events(events)
+        logger.warning("GRL目录为空，保留旧库存")
+        invalidate_round(prev,save_state);return
+    final=dict(prev);events=[];now=datetime.now().isoformat()
+    for route,item in products.items():
+        old=prev_codes.get(route,{})
+        # Preserve last verified inventory; listing status is discovery-only.
+        final[route]={**old,"name":item["name"],"price":item["price"],"image":item["image"]}
+        if not baseline and not old:
+            events.append({"type":"NEW","product_name":item["name"],"code":route,"url":PRODUCT_URL.format(code=route),"image":item["image"],"time":now})
+        op=old.get("price");np=item["price"]
+        if not baseline and op and np and op!=np:
+            rate=round(abs(np/op-1)*100)
+            if rate>=2:
+                events.append({"type":"PRICE_UP" if np>op else "SALE","product_name":item["name"],
+                  "code":route,"url":PRODUCT_URL.format(code=route),"image":item["image"],"time":now,
+                  "new_price":np,"discount":("+" if np>op else "-")+str(rate)+"%",
+                  "compare_txt":f"¥{op:,} →"})
+    routes=sorted(route for route,item in products.items() if style_code(route,item))
+    if not routes:
+        logger.warning("GRL无精确实际商品route，库存未知");return
+    cursor=int(prev.get("_buyer_cursor",0))%len(routes)
+    limit=max(1,min(150,int(os.environ.get("GRL_BUYER_BATCH","100"))))
+    batch=routes[cursor:cursor+limit]
+    live=set();restricted=False
+    absent=set(prev.get("_buyer_absent_routes",[]))
+    try:
+        with PublicChrome() as chrome:
+            for route in batch:
+                item=final[route];style=style_code(route,item)
+                if not style:continue
+                try:obs=grl_observe(chrome,style,route)
+                except AccessRestricted:
+                    restricted=True;logger.warning("GRL官网访问限制，停止本轮库存读取");break
+                except Exception as exc:
+                    logger.warning("GRL购买控件读取未知: %s %s",style,exc);continue
+                if not obs.get("rows"):
+                    if obs.get("page_status")==404: absent.add(route)
+                    logger.warning("GRL实际买家页无可核规格: %s",style);continue
+                live.add(style);absent.discard(route)
+                old=prev_codes.get(route,{})
+                old_skus=dict(old.get("buyer_skus",{}));new_skus=dict(old_skus)
+                for colour,size,status,_ in obs["rows"]:
+                    if status not in (BUYABLE,PREORDER,SOLD_OUT):continue
+                    label=colour+" / "+size;sold=status==SOLD_OUT
+                    before=old_skus.get(label)
+                    if not baseline and type(before) is bool and before!=sold:
+                        events.append({"type":"SOLD_OUT" if sold else "RESTOCK","product_name":item["name"],
+                                       "code":style,"sku":label,"url":PRODUCT_URL.format(code=route),
+                                       "image":item["image"],"time":now})
+                    new_skus[label]=sold
+                item["buyer_skus"]=new_skus
+                whole=whole_product_status(row[2] for row in obs["rows"])
+                if whole in (BUYABLE,SOLD_OUT):
+                    before=old.get("soldout");now_sold=int(whole==SOLD_OUT)
+                    if not baseline and type(before) is int and before in (0,1) and before!=now_sold and not any(e.get("sku") and e.get("code")==style for e in events):
+                        events.append({"type":"SOLD_OUT" if now_sold else "RESTOCK","product_name":item["name"],
+                                       "code":style,"url":PRODUCT_URL.format(code=route),
+                                       "image":item["image"],"time":now})
+                    item["soldout"]=now_sold
+                time.sleep(.75)
+    except Exception as exc:
+        restricted=True;logger.warning("GRL实际买家读取无法启动/继续，未知不动: %s",exc)
+    final["_buyer_cursor"]=(cursor+len(batch))%len(routes) if not restricted else cursor
+    final["_buyer_absent_routes"]=sorted(absent)
+    if not baseline and CATALOG_COMPLETE and not restricted:
+        catalogue_styles={style_code(route,item) for route,item in products.items()}-{""}
+        all_candidates=candidate_styles(prev_codes,products)
+        previous_live=set(prev.get("_grl_delist_catalog",[]))
+        recent=(set(prev.get("_grl_delist_recent",[]))|(previous_live-catalogue_styles))-catalogue_styles
+        final["_grl_delist_catalog"]=sorted(catalogue_styles)
+        final["_grl_delist_recent"]=sorted(recent)
+        candidates={style:all_candidates[style] for style in recent if style in all_candidates}
+        rows=prev.get("_delist",{}).get("records",{})
+        legacy=sorted(k for k in all_candidates if k not in recent and not(rows.get(k,{}).get("confirmed") and not rows.get(k,{}).get("pending")))
+        old_cursor=prev.get("_grl_delist_legacy_cursor","")
+        ongoing=[k for k in legacy if rows.get(k,{}).get("streak") or rows.get(k,{}).get("pending")]
+        if legacy and len(candidates)<12:
+            key=ongoing[0] if ongoing else next((k for k in legacy if k>old_cursor),legacy[0])
+            candidates[key]=all_candidates[key]
+            final["_grl_delist_legacy_cursor"]=key
+        # Even if stale catalogue still lists an item, its exact buyer route
+        # may be missing. Three explicit public error rounds remain required.
+        for route in absent:
+            old=final.get(route,{});style=style_code(route,old)
+            if not style or style in live:continue
+            labels=list(old.get("buyer_skus",{})) or ["历史原商品页ID:"+route+"；颜色尺码待核"]
+            candidates.setdefault(style,{"code":style,"name":old.get("name",style),"url":PRODUCT_URL.format(code=route),
+               "urls":[PRODUCT_URL.format(code=route)],"skus":labels})
+        reconcile_delists(prev,final,live_keys=live,candidates=candidates,probe=probe_delisted,
+                          send_email=send_email,brand="GRL",logger=logger,max_probes=12)
+    elif baseline and CATALOG_COMPLETE:
+        final["_grl_delist_catalog"]=sorted({style_code(route,item) for route,item in products.items()}-{""})
     else:
-        logger.info("本轮无变化")
-    logger.info(f"状态已保存（共 {len(final_state)} 个商品）")
+        invalidate_round(final,lambda st:final.update(st))
+    final["_event_outbox"]=list(prev.get("_event_outbox",[]))+([] if baseline else events)
+    save_state(final)
+    flush_buyer_outbox(final)
+    logger.info("GRL原目录范围%s，本轮实际买家款%s，确认可读%s，未知保留，事件%s",
+                len(routes),len(batch),len(live),len(events))
+
 
 if __name__ == "__main__":
     main()
