@@ -32,7 +32,7 @@ class MonitorTests(unittest.TestCase):
             return copy.deepcopy(SKU), 0, OK
         def notify(events):
             self.events.extend(copy.deepcopy(events))
-            return self.delisted_delivery_success
+            return [] if self.delisted_delivery_success else list(events)
         with patch.object(m, "fetch_list_goods", return_value=goods), patch.object(m, "fetch_item_state", side_effect=fetch), patch.object(m, "load_state", return_value=copy.deepcopy(self.state)), patch.object(m, "save_state", side_effect=lambda s: setattr(self, "state", copy.deepcopy(s))), patch.object(m, "notify_events", side_effect=notify), patch.object(m.time, "sleep"), patch.object(m.sys, "argv", ["niceclaup_monitor.py"]):
             m.main()
 
@@ -76,7 +76,10 @@ class MonitorTests(unittest.TestCase):
         self.run_round(UNAVAILABLE)
         self.assertEqual(self.events, [])
         self.run_round(TEMP, all_transient=True)
-        self.assertEqual(self.state["_unavailable_count"][GID], 2)
+        self.assertEqual(self.state["_unavailable_count"], {})
+        self.run_round(UNAVAILABLE)
+        self.assertEqual(len(self.events), 0)
+        self.run_round(UNAVAILABLE)
         self.run_round(UNAVAILABLE)
         self.assertEqual(len(self.events), 1)
 
@@ -84,7 +87,8 @@ class MonitorTests(unittest.TestCase):
         self.delisted_delivery_success = False
         for _ in range(3):
             self.run_round(UNAVAILABLE)
-        self.assertNotIn(GID, self.state["_delisted"])
+        self.assertIn(GID, self.state["_delisted"])
+        self.assertEqual(len(self.state["_pending_events"]), 1)
         self.assertEqual(len(self.events), 1)
         self.delisted_delivery_success = True
         self.run_round(UNAVAILABLE)
@@ -98,24 +102,24 @@ class MonitorTests(unittest.TestCase):
         with patch.object(m, "fetch_list_goods", return_value=self.other), patch.object(m, "fetch_item_state", return_value=(None,0,UNAVAILABLE)), patch.object(m, "load_state", return_value=copy.deepcopy(self.state)), patch.object(m, "save_state", side_effect=lambda s: setattr(self,"state",s)), patch.object(m,"notify_events") as notify, patch.object(m.time,"sleep"), patch.object(m.sys,"argv",["niceclaup_monitor.py"]):
             m.main()
             notify.assert_not_called()
-        self.assertEqual(self.state, old)
+        self.assertEqual(self.state, {**old, "_unavailable_count":{}})
 
-    def test_empty_generic_error_and_official_message_are_distinct(self):
-        with patch.object(m, "fetch_url_with_retry", return_value="<html>title only</html>"), patch.object(m.time,"sleep"):
-            self.assertEqual(m.fetch_item_state(GID), (None, 0, TEMP))
-        with patch.object(m, "fetch_url_with_retry", side_effect=HTTPError(URL,404,"404",None,None)):
-            self.assertEqual(m.fetch_item_state(GID), (None, 0, TEMP))
-        with patch.object(m, "fetch_url_with_retry", return_value=EXPLICIT):
-            self.assertEqual(m.fetch_item_state(GID), (None, 0, UNAVAILABLE))
+    def test_rendered_adapter_is_production_entrypoint(self):
+        for evidence, expected in [("UNKNOWN", TEMP),("DELISTED",UNAVAILABLE)]:
+            with patch.object(m,"read_buyer_page",return_value=({},0,evidence)):
+                self.assertEqual(m.fetch_item_state(GID),(None,0,expected))
+        with patch.object(m,"read_buyer_page",return_value=(SKU,11000,"LIVE")):
+            self.assertEqual(m.fetch_item_state(GID),(SKU,11000,OK))
         self.assertFalse(m.explicit_unavailable("<script>" + EXPLICIT + "</script>"))
 
-    def test_actual_404_body_vs_generic_404(self):
-        def error(body):
-            return HTTPError(URL,404,"404",None,io.BytesIO(body.encode()))
-        with patch.object(m,"HAS_CURL_CFFI", False), patch.object(m,"urlopen",side_effect=error(EXPLICIT)):
-            self.assertEqual(m.fetch_item_state(GID), (None,0,UNAVAILABLE))
-        with patch.object(m,"HAS_CURL_CFFI", False), patch.object(m,"urlopen",side_effect=error("generic missing")):
-            self.assertEqual(m.fetch_item_state(GID), (None,0,TEMP))
+    def test_missing_sku_and_upcoming_sellout(self):
+        skus=copy.deepcopy(SKU); skus["123"]["state"]="UPCOMING"
+        self.run_round(OK, skus=skus)
+        self.run_round(OK, skus={"456": SKU["456"]})
+        self.assertTrue(self.state["_goods"][GID]["skus"]["123"]["missing"])
+        skus["123"]["state"]="OUT"
+        self.run_round(OK,skus=skus)
+        self.assertEqual([e["type"] for e in self.events],["SOLD_OUT"])
 
     def test_legacy_known_identity_not_new_and_true_new_detected(self):
         del self.state["_goods"][GID]
