@@ -57,6 +57,7 @@ MAX_PER_RUN = 100       # 每轮最多扫描的商品数（分批防限流）
 REQUEST_TIMEOUT = 15
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 STATE_FILE = os.environ.get("STATE_FILE", "/tmp/monitor_state.json")
+DISCOVERY_COMPLETE = False
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 logger = logging.getLogger("monitor")
@@ -131,24 +132,28 @@ def send_bark(title, desp):
         logger.error(f"Bark 推送失败: {e}")
     return False
 
+EVENT_SENDERS = {"NEW": "_notify_new", "SALE": "_notify_sale", "PRICE_UP": "_notify_priceup",
+                 "SOLD_OUT": "_notify_soldout", "RESTOCK": "_notify_restock"}
+
 def notify_events(events):
-    if not events:
-        return
-    soldout_events = [e for e in events if e["type"] == "SOLD_OUT"]
-    restock_events = [e for e in events if e["type"] == "RESTOCK"]
-    new_events = [e for e in events if e["type"] == "NEW"]
-    sale_events = [e for e in events if e["type"] == "SALE"]
-    priceup_events = [e for e in events if e["type"] == "PRICE_UP"]
-    if new_events:
-        _notify_new(new_events)
-    if sale_events:
-        _notify_sale(sale_events)
-    if priceup_events:
-        _notify_priceup(priceup_events)
-    if soldout_events:
-        _notify_soldout(soldout_events)
-    if restock_events:
-        _notify_restock(restock_events)
+    """Return successful event classes; a class is acknowledged only by SMTP."""
+    sent = set()
+    for kind, handler in EVENT_SENDERS.items():
+        batch = [e for e in events if e.get("type") == kind]
+        if batch:
+            try:
+                if globals()[handler](batch) is True:
+                    sent.add(kind)
+            except Exception:
+                logger.exception("通知失败：%s", kind)
+    return sent
+
+def flush_outbox(state):
+    queued = state.get("_event_outbox", [])
+    if queued:
+        sent = notify_events(queued)
+        state["_event_outbox"] = [e for e in queued if e.get("type") not in sent]
+        save_state(state)
 
 def _notify_sale(events):
     if len(events) == 1:
@@ -169,9 +174,11 @@ def _notify_sale(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_priceup(events):
     if len(events) == 1:
@@ -192,9 +199,11 @@ def _notify_priceup(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_soldout(events):
     if len(events) == 1:
@@ -215,9 +224,11 @@ def _notify_soldout(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_restock(events):
     if len(events) == 1:
@@ -238,9 +249,11 @@ def _notify_restock(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_new(events):
     if len(events) == 1:
@@ -261,9 +274,11 @@ def _notify_new(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 # ======================== 抓取与解析 ========================
 class PurchaseControls(HTMLParser):
     """Recognise Japanese FutureShop per-variant controls, not gallery or page buttons."""
@@ -399,6 +414,8 @@ def fetch_page_with_retry(url, retries=4, base_delay=5):
             raise
 
 def discover_product_urls():
+    global DISCOVERY_COMPLETE
+    DISCOVERY_COMPLETE = True
     product_ids = set()
     for cat_url in CATEGORY_URLS:
         page = 1
@@ -408,10 +425,12 @@ def discover_product_urls():
                 html = fetch_page_with_retry(url)
                 ids = re.findall(r'lizlisaadmin/[a-z_-]+/(\d+-\d+-\d+)', html)
                 if not ids:
+                    DISCOVERY_COMPLETE = False
                     break
                 before = len(product_ids)
                 product_ids.update(ids)
                 if len(product_ids) == before and page > 1:
+                    DISCOVERY_COMPLETE = False
                     break
                 pager = re.search(r'(\d+) 件中.*?(\d+)-(\d+) 件表示', html)
                 if pager:
@@ -421,6 +440,7 @@ def discover_product_urls():
                     break
                 page += 1
             except Exception as e:
+                DISCOVERY_COMPLETE = False
                 logger.warning(f"抓取分类页失败: {url} → {e}")
                 break
     urls = [PRODUCT_URL_TEMPLATE.format(pid) for pid in sorted(product_ids)]
@@ -438,11 +458,12 @@ def load_state():
     return {}
 
 def save_state(state):
-    try:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)
-    except:
-        pass
+    temporary = STATE_FILE + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temporary, STATE_FILE)
 def observed_skus(info):
     return {sku["name"]: sku["sold_out"] for sku in info.get("skus", [])
             if type(sku["sold_out"]) is bool}
@@ -491,7 +512,10 @@ def main():
     product_urls = discover_product_urls()
     if not product_urls:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
-        invalidate_round(load_state(), save_state)
+        failed_state = load_state()
+        invalidate_round(failed_state, lambda st: failed_state.update(st))
+        save_state(failed_state)
+        flush_outbox(failed_state)
         return
 
     # 分批扫描：每轮只扫一部分，从上次停下的位置继续
@@ -611,21 +635,9 @@ def main():
 
     logger.info(f"本轮扫描完成: {len(new_state)} 个商品, {len(events)} 个变化")
 
-    # 如果还没完整记录所有商品的 SKU 状态，只推上新，不推卖空/补货（避免重建时刷屏）
-    is_rebuilding = products_with_skus < len(all_urls)
-    if is_rebuilding:
-        logger.info(f"状态重建中，本轮不推送卖空/补货（已有 SKU 状态 {products_with_skus}/{len(all_urls)} 个商品）")
-        new_events = [e for e in events if e["type"] == "NEW" or
-                      (e["type"] == "RESTOCK" and e["url"] in confirmed)]
-        if new_events:
-            notify_events(new_events)
-        else:
-            logger.info("本轮无变化")
-    else:
-        if events:
-            notify_events(events)
-        else:
-            logger.info("本轮无变化")
+    # merge_observations already only emits transitions backed by verified
+    # historical SKU states. Do not suppress and then save them in a rebuild.
+    # The durable queue is written before the ordinary email is attempted.
 
     # 合并旧状态：保留未扫描商品的 SKU 数据，只更新本轮扫过的
     final_state = dict(prev)
@@ -637,9 +649,8 @@ def main():
     merged_prices = dict(prev.get("_prices", {}))
     merged_prices.update(new_prices)
     final_state["_prices"] = merged_prices
-    if products_with_skus:
+    if products_with_skus and DISCOVERY_COMPLETE:
         candidates = {}
-        unresolved = []
         listed = set(all_urls)
         for url, old in prev.items():
             if url.startswith("_") or url in listed or not isinstance(old, dict):
@@ -649,20 +660,27 @@ def main():
                 continue
             stocks = old.get("skus", {})
             verified = set(old.get("purchase_controls_v2", []))
-            if not any(stocks.get(sku) is False for sku in verified):
-                # Old defaults cannot establish historical buyability.
-                if not verified and any(v is False for v in stocks.values()):
-                    unresolved.append(code)
+            # Legacy snapshots are only candidate locators/labels, NOT proof of
+            # availability. A real exact public 404 + official marker still has
+            # to be observed in three separate healthy rounds by delist_guard.
+            if verified:
+                possible = any(stocks.get(sku) is False for sku in verified)
+                historical = [sku for sku in stocks if sku in verified]
+            else:
+                possible = any(type(value) is bool for value in stocks.values())
+                historical = [sku for sku in stocks if type(stocks[sku]) is bool]
+            if not possible or not historical:
                 continue
             candidates[url] = {"code": code, "name": old.get("name", code),
-                               "url": url, "skus": [sku for sku in stocks if sku in verified]}
-        if unresolved:
-            logger.info("LIZ 历史旧控制未证明可购买，未纳入自动下架，待库存复核: %s",
-                        ", ".join(sorted(unresolved)))
+                               "url": url, "skus": historical}
         reconcile_delists(prev, final_state, live_keys=live_keys, candidates=candidates,
                           probe=probe_delisted, send_email=send_email,
                           brand="lizlisa", logger=logger)
+    elif not DISCOVERY_COMPLETE:
+        invalidate_round(final_state, lambda reset_state: final_state.update(reset_state))
+    final_state["_event_outbox"] = list(prev.get("_event_outbox", [])) + events
     save_state(final_state)
+    flush_outbox(final_state)
     logger.info(f"状态已保存（下一轮从第 {next_cursor} 个开始，已记录 {len(seen_urls)} 个商品）")
 
 if __name__ == "__main__":
