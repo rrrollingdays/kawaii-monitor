@@ -4,7 +4,7 @@
 amerge. (P&M OFFICIAL ONLINE STORE, onlinestore.pandm.co.jp) 卖空/补货/上新/折扣监控
 - P&M 自研 ASP.NET 站，CloudFront 地域封锁，需在 GitHub Actions(海外IP)运行
 - 列表页 /shop/goods/search.aspx?brand=amerge&search=x&p=N 翻页拿全部 gID（SKU级，品番+色+码）
-- 详情页 /shop/g/g{...}/ 解析品番 + 变体库存(v_stock_msg_*): 在庫あり/残りN個=有货, 在庫なし=卖空
+- 实际公开购买页读取准确品番、可见颜色尺码及购买/到货通知控件；隐藏库存字段不作依据
 - 每个商品(gID)是独立SKU，货号=品番，变体=颜色尺码
 - 邮件 + Bark 通知（微信停用，Gmail 不接收）
 - 首轮仅建基线不推送
@@ -19,11 +19,47 @@ from urllib.parse import urlencode, urlsplit, parse_qs
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from delist_html_evidence import fetch_evidence, evidence_kind
 from amerge_purchase_page import parse_amerge_purchase_page
+from liz_purchase_page import Tree
 
 BASE = "https://onlinestore.pandm.co.jp"
 BRAND = BASE + "/shop/brand/amerge"
 LIST_URL = BASE + "/shop/goods/search.aspx?brand=amerge&search=x&p={page}"
 DETAIL_URL = BASE + "/shop/g/{gid}/"
+# Nine verified historical public buyer routes absent from the current catalogue.
+# These are exact original official URLs, not inferred variants or stock values.
+HISTORICAL_ROUTES = {
+    "g2506391030012002": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506391030012002/",
+    "g2506207890108902": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506207890108902/",
+    "g2506427890020602": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506427890020602/",
+    "g2506207890082002": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506207890082002/",
+    "g2506207890090902": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506207890090902/",
+    "g2506201030030602": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506201030030602/",
+    "g2506207890062302": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506207890062302/",
+    "g2506297890050702": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506297890050702/",
+    "g2506207890010802": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506207890010802/",
+}
+
+def detail_url(gid):
+    return HISTORICAL_ROUTES.get(gid, DETAIL_URL.format(gid=gid))
+
+def include_historical_routes(catalogue, previous):
+    """Keep the real catalogue separate from historical route coverage.
+
+    The latter is not evidence of a currently listed product. Preserve old
+    metadata if available; an unlisted route never invents a new price.
+    """
+    items = dict(catalogue)
+    for gid in HISTORICAL_ROUTES:
+        if gid in items:
+            continue
+        old = previous.get(gid, {})
+        if not isinstance(old, dict):
+            old = {}
+        items[gid] = {"gid": gid, "name": old.get("name", ""),
+                      "variation": old.get("variation", ""),
+                      "price": old.get("price", 0), "image": old.get("image", "")}
+    return items
+
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_USER = os.environ.get("SMTP_USER", "")
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
@@ -264,10 +300,16 @@ def discover_gids():
         time.sleep(PAGE_DELAY)
     return items
 
-def parse_detail(gid):
+def parse_detail(gid, info=None):
     # Exact public Japanese buyer purchase controls only. No v_stock fields.
-    html=fetch_html(DETAIL_URL.format(gid=gid))
+    html=fetch_html(detail_url(gid))
     code,rows=parse_amerge_purchase_page(html,gid)
+    if code and info is not None and gid in HISTORICAL_ROUTES and not info.get("name"):
+        tree = Tree()
+        tree.feed(html)
+        names = [n.text() for n in tree.root.descendants("h1") if n.visible()
+                 and "block-goods-name--text" in (n.attrs.get("class") or "").split()]
+        info["name"] = names[0] if len(names) == 1 and names[0] else code
     return code,{r["name"]:r["buyable"] for r in rows if type(r["buyable"]) is bool}
 
 
@@ -300,7 +342,7 @@ def probe_delisted(candidate):
             or 'block-goods-list--sale-items' not in body
             or 'block_list_personalize' not in body):
         return "UNKNOWN"
-    cards = re.findall(r'href=["\'](?:https://onlinestore\.pandm\.co\.jp)?/shop/g/(g\d+)/', body)
+    cards = re.findall(r'href=["\'](?:https://onlinestore\.pandm\.co\.jp)?/shop/(?:amerge/)?g/(g\d+)/', body)
     if any(gid.startswith("g" + candidate["code"]) for gid in cards):
         return "LIVE"
     # Search absence only corroborates all explicit historical detail errors.
@@ -324,8 +366,8 @@ def candidate_styles(previous, current_items):
         if not historical:
             continue
         group = groups.setdefault(code, {"code": code, "name": old.get("name", code),
-            "url": DETAIL_URL.format(gid=gid), "urls": [], "skus": []})
-        group["urls"].append(DETAIL_URL.format(gid=gid))
+            "url": detail_url(gid), "urls": [], "skus": []})
+        group["urls"].append(detail_url(gid))
         group["skus"].extend(historical)
     # Even an unparsed listed sibling protects the whole item against delisting.
     active_codes = {code for code in groups
@@ -375,6 +417,9 @@ def main():
         return
 
     prev = load_state()
+    catalogue = items  # Only genuine list discovery protects absent detail routes.
+    items = include_historical_routes(catalogue, prev)
+    logger.info("额外历史实际购买页: %s", len(set(items) - set(catalogue)))
     seen = set(prev.get("_seen", []))
     product_states = {k: v for k, v in prev.items() if not k.startswith("_")}
     if not seen and product_states:
@@ -389,7 +434,7 @@ def main():
     for i, (gid, info) in enumerate(items.items()):
         if ACCESS_RESTRICTED:break
         try:
-            hinban, stocks = parse_detail(gid)
+            hinban, stocks = parse_detail(gid, info)
         except Exception as exc:
             logger.warning("Amerge官方实际购买页读取失败，保留旧状态 %s: %s",gid,exc)
             if ACCESS_RESTRICTED:break
@@ -399,7 +444,7 @@ def main():
             # 详情页无库存字段，跳过该 gID，避免误判卖空
             logger.warning(f"无库存字段，跳过: {gid} {info['name']}")
             time.sleep(DETAIL_DELAY); continue
-        url = DETAIL_URL.format(gid=gid)
+        url = detail_url(gid)
         prev_info = prev.get(gid, {})
         prev_stocks = prev_info.get("stocks", {}) if isinstance(prev_info, dict) else {}
         # Unobserved/ambiguous variants retain their prior state.
@@ -411,7 +456,7 @@ def main():
         # 上新
         if gid not in seen:
             seen.add(gid)
-            if not is_baseline and hinban not in confirmed:
+            if not is_baseline and hinban not in confirmed and gid not in HISTORICAL_ROUTES:
                 first_sku = next(iter(stocks.keys()), info["variation"])
                 events.append({"type": "NEW", "product_name": info["name"], "code": hinban, "sku": first_sku, "url": url, "image": info["image"]})
                 logger.info(f"🆕 上新: {info['name']} ({hinban})")
@@ -463,7 +508,7 @@ def main():
     if not is_baseline and not ACCESS_RESTRICTED:
         reconcile_delists(prev, final_state,
                           live_keys={info["hinban"] for info in current.values()},
-                          candidates=candidate_styles(product_states, items),
+                          candidates=candidate_styles(product_states, catalogue),
                           probe=probe_delisted, send_email=send_email, brand="amerge",
                           logger=logger, max_probes=6)
     else:
