@@ -5,7 +5,7 @@ No cart submission, notification or state write. CLI outputs JSON to stdout.
 """
 from __future__ import annotations
 import argparse
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone, timedelta
 import json
 import re
@@ -173,6 +173,8 @@ class Observation:
     page: str
     skus: dict
     reason: str = ""
+    identities: dict = field(default_factory=dict)
+    heading: str = ""
 
 def exact_route(brand,url,final):
     a,b=urlsplit(url),urlsplit(final)
@@ -225,7 +227,9 @@ def probe(page, brand, url, expected_labels=None):
         skus=classify_snapshot(b,expected_labels)
         if not skus or all(s=="UNKNOWN" for s in skus.values()):
             return Observation(url,"UNKNOWN",skus,"no confirmed visible purchase control")
-        return Observation(url,"LIVE",skus,"stable rendered purchase controls")
+        by_label={normalized_label(r.get("label")):str(r.get("id") or "") for r in b["rows"] if r.get("label")}
+        ids={sku:by_label.get(normalized_label(sku),"") for sku,status in skus.items() if status!="UNKNOWN"}
+        return Observation(url,"LIVE",skus,"stable rendered purchase controls",ids,b["heading"])
     except Exception as exc:
         return Observation(url,"UNKNOWN",{},f"{type(exc).__name__}: {str(exc)[:150]}")
 
@@ -285,7 +289,7 @@ def state_targets(brand, state):
         for key, data in state.items():
             if key.startswith("_") or not isinstance(data,dict):
                 continue
-            if brand=="andmary" and ("来店予約" in data.get("name","") or key in {"am010227","am120426"}):
+            if brand=="andmary" and ("来店予約" in str(data.get("name") or "") or key in {"am010227","am120426"}):
                 continue
             url=key if brand in {"pium","bubbles"} else f"https://{HOSTS[brand]}/products/{key}"
             skus=data.get("skus",{})
@@ -294,7 +298,194 @@ def state_targets(brand, state):
     return targets
 
 
-def cli():
+def catalog_url(brand,handle):
+    from urllib.parse import quote
+    return f"https://{HOSTS[brand]}/products/{quote(str(handle),safe='-%_')}"
+
+def collect_catalog_targets(brand, products):
+    """The product API supplies only URL and exact variant identity, never availability."""
+    from urllib.parse import quote
+    targets={}
+    for p in products:
+        handle=str(p.get("handle") or "").strip()
+        if not handle or "/" in handle:
+            continue
+        if brand=="andmary" and ("来店予約" in str(p.get("title") or "") or handle in {"am010227","am120426"}):
+            continue
+        labels=[]
+        for v in p.get("variants",[]):
+            label=(v.get("title") or v.get("option1") or "").strip()
+            if label:
+                labels.append(label)
+        if labels:
+            targets[catalog_url(brand,handle)]=labels
+    return targets
+
+
+def select_render_targets(brand, previous, catalog, *, max_targets=48):
+    """Fair rotation over all historical + current routes, including old API-listed ghosts.
+    Fresh products and prior explicit 404 streaks are prioritized but never erase the rotation.
+    """
+    old=state_targets(brand,previous)
+    targets={url:list(values) for url,values in old.items()}
+    for url,labels in catalog.items():
+        targets[url]=list(dict.fromkeys([*targets.get(url,[]),*labels]))
+    schedule=previous.get("_buyer_page_schedule",{})
+    attempts=schedule.get("last_attempt",{})
+    streaks=(previous.get("_buyer_rendered_delist",{}) if brand!="chalmiere" else
+             previous.get("_japan_online_v1",{}).get("_buyer_rendered_delist",{})).get("records",{})
+    urgent=[]
+    for rec in streaks.values():
+        if rec.get("streak") and not rec.get("confirmed") or rec.get("pending"):
+            meta=rec.get("meta",{})
+            if meta.get("url") in targets:
+                urgent.append(meta["url"])
+    # Include every known URL alias with an active withdrawal streak.
+    if brand in ("pium","bubbles"):
+        from shopify_delist import product_code
+        codes={product_code(u,True) for u in urgent}
+        urgent=list(dict.fromkeys([*urgent,*[u for u in targets if product_code(u,True) in codes]]))
+    fresh=sorted((u for u in catalog if u not in old),key=lambda u:(attempts.get(u,0),u))
+    rotation=sorted(targets,key=lambda u:(attempts.get(u,0),u))
+    selected=list(dict.fromkeys([*urgent[:max_targets//3],*fresh[:max_targets//3],*rotation]))[:max_targets]
+    return [(url,targets[url]) for url in selected]
+
+
+def monitor_render_round(brand, previous, catalog, *, max_targets=48, budget_seconds=600, probe_page=None):
+    """Probe a bounded serial slice in an ordinary browser; repeated runs cover all routes.
+    Return observations and scheduling metadata. Never write state or email from here.
+    """
+    targets=select_render_targets(brand,previous,catalog,max_targets=max_targets)
+    schedule=previous.get("_buyer_page_schedule",{})
+    round_no=int(schedule.get("round",0))+1
+    attempts=dict(schedule.get("last_attempt",{}))
+    observations={}
+    start=time.monotonic()
+    def run(reader):
+        for i,(url,labels) in enumerate(targets):
+            if time.monotonic()-start>=budget_seconds:
+                break
+            if i:
+                time.sleep(1.5)
+            o=reader(url,labels)
+            observations[url]=o
+            attempts[url]=round_no
+            if "stop brand run" in o.reason:
+                break
+    if probe_page is not None:
+        run(probe_page)
+    elif targets:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True)
+            context=browser.new_context(locale="ja-JP",timezone_id="Asia/Tokyo")
+            page=context.new_page()
+            try:
+                run(lambda url, labels:probe(page,brand,url,None if brand=="chalmiere" else (labels or None)))
+            finally:
+                context.close()
+                browser.close()
+    return observations,{"round":round_no,"last_attempt":attempts}
+
+
+def append_live_history(brand, products, previous, observations):
+    """Append only positively verified historical buyer routes missing from the current catalog.
+    Synthetic records contribute no new price or image; they use existing metadata.
+    """
+    handles={catalog_url(brand,p.get("handle","")) for p in products if p.get("handle")}
+    out=list(products)
+    for url,labels in state_targets(brand,previous).items():
+        if url in handles or url not in observations or observations[url].page!="LIVE":
+            continue
+        handle=urlsplit(url).path.rstrip("/").rsplit("/",1)[-1]
+        key=url if brand in ("pium","bubbles") else handle
+        old=previous.get(key,{})
+        out.append({"handle":handle,"title":old.get("name",handle),
+                    "variants":[{"title":label} for label in labels],"_historical_rendered":True})
+    return out
+
+
+def notify_new_skus(brand, events, send_email):
+    """Distinct SKU-upgrade subject prevents existing-product variants from becoming duplicate listings."""
+    from html import escape
+    safe=lambda value:escape(str(value or ""),quote=True)
+    rows=[]
+    for e in events:
+        code=e.get("code",e.get("number",""))
+        status={"BUYABLE":"可购","PREORDER":"预售未开放（预约库存按规则有货）","SOLD_OUT":"明确售罄"}.get(e.get("status"),"未核实")
+        rows.append("<tr><td>"+safe(code)+"</td><td>"+safe(e["product_name"])+"</td><td>"+safe(e["sku"])+"</td><td>"+safe(status)+'</td><td><a href="'+safe(e["url"])+'">官网</a></td></tr>')
+    return send_email(f"🆕 [{brand}] {len(events)} 个 SKU 上新",
+                      "<h2>已存在商品新增真实规格</h2><p>仅增加原商品缺少的规格，先核货号与官网实际购买页。</p><table>"+"".join(rows)+"</table>")
+
+
+def confirmed_skus(observation, *, buyable):
+    if observation is None or observation.page!="LIVE":
+        return {}
+    return {sku:(buyable if status in ("BUYABLE","PREORDER") else not buyable)
+            for sku,status in observation.skus.items() if status in ("BUYABLE","PREORDER","SOLD_OUT")}
+
+
+def confirmed_rendered_delists(state):
+    from delist_guard import confirmed_keys
+    return confirmed_keys({"_delist":state.get("_buyer_rendered_delist",{})})
+
+
+def reconcile_rendered_delists(previous, final, observations, *, brand, catalog_complete, logger, send_email, catalog_targets=None):
+    """Whole-style withdrawal evidence ONLY from rendered exact routes, including API ghosts.
+    Maintain separate streaks from pre-render API-era tombstones.
+    """
+    from delist_guard import reconcile
+    from shopify_delist import product_code
+    if brand=="chalmiere":
+        old=state_targets("chalmiere",{"_japan_online_v1":previous})
+        names={v.get("url"):v.get("name",code) for code,v in previous.get("products",{}).items()}
+        code_of=lambda url: re.search(r"/brandproduct/chalmiere/0/([^/]+)/",urlsplit(url).path,re.I).group(1).upper()
+    else:
+        old=state_targets(brand,previous)
+        names={}
+        for key,data in previous.items():
+            if not key.startswith("_") and isinstance(data,dict):
+                url=key if brand in ("pium","bubbles") else f"https://{HOSTS[brand]}/products/{key}"
+                names[url]=data.get("name",key)
+        code_of=lambda url:product_code(url,brand in ("pium","bubbles"))
+    groups={}
+    for url,skus in old.items():
+        try:
+            code=code_of(url)
+        except Exception:
+            continue
+        groups.setdefault(code,[]).append((url,skus))
+    # Include exact currently observed live aliases, even if not yet present in history.
+    live=set()
+    for url,o in observations.items():
+        if o.page=="LIVE":
+            try: live.add(code_of(url))
+            except Exception: pass
+    candidates={}
+    if catalog_complete:
+        for code,rows in groups.items():
+            if code in live:
+                continue
+            urls=[u for u,_ in rows]
+            # A current catalog alias may point to the same style. A single missing alias proves nothing.
+            for url in (catalog_targets or {}):
+                try:
+                    if code_of(url)==code and url not in urls:
+                        urls.append(url)
+                except Exception:
+                    pass
+            if not all(u in observations and observations[u].page=="DELISTED" for u in urls):
+                continue
+            candidates[code]={"code":code,"name":names.get(urls[0],code),"url":urls[0],
+                              "skus":list(dict.fromkeys(s for _,skus in rows for s in skus))}
+    prior={"_delist":previous.get("_buyer_rendered_delist",{})}
+    dest={}
+    reconcile(prior,dest,live_keys=live,candidates=candidates,probe=lambda _: "DELISTED",
+              send_email=send_email,brand=brand,logger=logger,max_probes=len(candidates))
+    final["_buyer_rendered_delist"]=dest["_delist"]
+
+
+def cli(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("brand",choices=HOSTS)
     parser.add_argument("url",nargs="*")
@@ -303,7 +494,7 @@ def cli():
     parser.add_argument("--limit",type=int,default=20,help="Maximum historical targets this run")
     parser.add_argument("--expected",action="append",default=[],help="Exact color / size labels for single URL")
     parser.add_argument("--executable-path",default=None)
-    args=parser.parse_args()
+    args=parser.parse_args(argv)
     if args.expected and len(args.url)!=1:
         parser.error("--expected supports one exact product URL")
     if not args.url and not args.state_file:

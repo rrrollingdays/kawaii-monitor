@@ -3,7 +3,7 @@
 """
 DARICH (www.darich.shop, Shopify 建站) 卖空/补货/上新/折扣监控脚本
 - 走 Shopify 官方 products.json 接口，无需解析 HTML，每轮几个请求扫全站
-- variant.available 字段直接给出有货/卖空，精确到颜色
+- 实际渲染买家购买控件判断库存；JSON仅目录/标识/价格
 - 支持卖空通知 + 补货通知 + 上新通知 + 折扣/回调通知
 - 邮件 + Bark 双通道通知（微信已停用）
 - 首轮运行仅建立基线，不推送任何通知（避免重建刷屏）
@@ -16,6 +16,9 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from shopify_delist import confirmed_keys, is_catalog_complete, product_code, reconcile_shopify
 from delist_guard import invalidate_round
+from shopify_buyer_page import (catalog_url, collect_catalog_targets, monitor_render_round,
+    append_live_history, confirmed_skus, confirmed_rendered_delists,
+    reconcile_rendered_delists, notify_new_skus, cli as buyer_cli)
 from urllib.parse import urlencode
 
 SHOP = "https://www.darich.shop"
@@ -131,6 +134,9 @@ def notify_events(events):
     soldout_events = [e for e in events if e["type"] == "SOLD_OUT"]
     restock_events = [e for e in events if e["type"] == "RESTOCK"]
     new_events = [e for e in events if e["type"] == "NEW"]
+    new_sku_events = [e for e in events if e["type"] == "NEW_SKU"]
+    if new_sku_events:
+        notify_new_skus("darich",new_sku_events,send_email)
     sale_events = [e for e in events if e["type"] == "SALE"]
     priceup_events = [e for e in events if e["type"] == "PRICE_UP"]
     if new_events:
@@ -275,7 +281,7 @@ def fetch_json(url, retries=4, base_delay=5):
             with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except HTTPError as e:
-            if e.code in (429, 500, 502, 503) and attempt < retries:
+            if e.code in (500, 502, 503) and attempt < retries:
                 delay = base_delay * (2 ** (attempt - 1))
                 logger.warning(f"HTTP {e.code}，{delay}s 后重试 ({attempt}/{retries}): {url}")
                 time.sleep(delay)
@@ -312,16 +318,15 @@ def discover_products():
         time.sleep(PAGE_DELAY)
     return products
 
-def parse_product(p):
-    """把 Shopify 商品 JSON 规整为监控内部结构"""
-    skus = {}
+def parse_product(p, verified_skus=None):
+    """目录仅提供标识、价格和图片；库存只能来自已验证买家页。"""
+    skus = dict(verified_skus or {})
     color_images = {}
     prices = []
     for v in p.get("variants", []):
         title = (v.get("title") or "").strip()
         if not title:
             title = (v.get("option1") or "DEFAULT").strip()
-        skus[title] = bool(v.get("available", False))
         try:
             prices.append(int(float(v.get("price") or 0)))
         except (ValueError, TypeError):
@@ -373,6 +378,9 @@ def save_state(state):
 
 # ======================== 主逻辑 ========================
 def main():
+    if "--buyer-stock-dry-run" in sys.argv:
+        buyer_cli(["darich",*sys.argv[sys.argv.index("--buyer-stock-dry-run")+1:]])
+        return
     if "--test-notify" in sys.argv:
         url = PRODUCT_URL_TEMPLATE.format("112638001")
         notify_events([
@@ -383,18 +391,20 @@ def main():
         ])
         return
 
-    try:
-        raw_products = discover_products()
-    except Exception:
-        invalidate_round(load_state(), save_state)
-        raise
-    if not raw_products:
-        logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
-        invalidate_round(load_state(), save_state)
-        return
-
+    global _delist_catalog_complete
+    _delist_catalog_complete = False
     prev = load_state()
-    confirmed = confirmed_keys(prev)
+    try:
+        raw_products = discover_products() or []
+    except Exception as e:
+        logger.warning("目录读取异常，继续历史买家页核对: %s", e)
+        raw_products = []
+        _delist_catalog_complete = False
+    targets = collect_catalog_targets("darich", raw_products)
+    observations, schedule = monitor_render_round("darich", prev, targets)
+    logger.info("真实买家页本轮验证 %d 个目标；其余保留旧库存",len(observations))
+    raw_products = append_live_history("darich", raw_products, prev, observations)
+    confirmed = confirmed_rendered_delists(prev)
     seen = set(prev.get("_seen", []))
     # 双保险：_seen 为空但已有商品状态，从旧状态恢复
     product_states = {k: v for k, v in prev.items() if not k.startswith("_")}
@@ -412,23 +422,26 @@ def main():
         handle = p.get("handle", "")
         if not handle:
             continue
-        url = PRODUCT_URL_TEMPLATE.format(handle)
-        info = parse_product(p)
-        if not info["skus"]:
-            continue
-        current[handle] = info
-
-        color_images = info["color_images"]
+        url = catalog_url("darich", handle)
         prev_info = prev.get(handle, {})
         prev_skus = prev_info.get("skus", {}) if isinstance(prev_info, dict) else {}
+        verified = confirmed_skus(observations.get(url), buyable=True)
+        info = parse_product(p, {**prev_skus, **verified})
+        if p.get("_historical_rendered"):
+            for field in ("price","compare","image"):
+                info[field] = prev_info.get(field, info[field])
+        current[handle] = info if info["skus"] else prev_info
+        if not current[handle]:
+            current.pop(handle, None)
+        color_images = info["color_images"]
         recovered = product_code(handle) in confirmed
         if recovered:
-            prev_skus = {label: False for label in info["skus"]}
+            prev_skus = {label: False for label in verified}
 
         # —— 上新检测 ——
-        if handle not in seen:
+        if handle not in seen and (verified or is_baseline):
             seen.add(handle)
-            if not is_baseline and not recovered:
+            if verified and not is_baseline and not recovered:
                 first_sku = next(iter(info["skus"].keys()), "")
                 sku_image = color_images.get(first_sku, "") or info["image"]
                 events.append({"type": "NEW", "product_name": info["name"], "code": handle, "sku": first_sku, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
@@ -436,9 +449,13 @@ def main():
 
         # —— 卖空/补货检测 ——
         if not is_baseline and prev_skus:
-            for sn, so in info["skus"].items():
-                was = prev_skus.get(sn, False)
+            for sn, so in verified.items():
                 sku_image = color_images.get(sn, "") or info["image"]
+                if sn not in prev_skus:
+                    events.append({"type":"NEW_SKU","product_name":info["name"],"code":handle,"sku":sn,
+                                   "url":url,"image":sku_image,"status":observations[url].skus[sn],"time":datetime.now().isoformat()})
+                    continue
+                was = prev_skus[sn]
                 if so and not was:
                     events.append({"type": "RESTOCK", "product_name": info["name"], "code": handle, "sku": sn, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
                     logger.info(f"📦 补货: {info['name']} - {sn}")
@@ -477,13 +494,11 @@ def main():
             final_state[h] = old
             logger.info(f"本轮未扫到，保留旧状态: {old.get('name', h)}")
     final_state["_seen"] = sorted(seen)
+    final_state["_buyer_page_schedule"] = schedule
     if not is_baseline:
-        reconcile_shopify(prev, final_state, current=current,
-                          catalog_keys=[p.get("handle", "") for p in raw_products],
-                          catalog_complete=_delist_catalog_complete,
-                          key_to_url=PRODUCT_URL_TEMPLATE.format, collapse_suffix=False,
-                          buyable=True, brand="Darich",
-                          logger=logger, send_email=send_email)
+        reconcile_rendered_delists(prev, final_state, observations, brand="darich",
+                                  catalog_complete=_delist_catalog_complete,
+                                  catalog_targets=targets, logger=logger, send_email=send_email)
     save_state(final_state)
 
     if is_baseline:

@@ -2,8 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Chalmiere 日本官网系列、SKU 上新与库存监控
-- 走 Shopify 官方 products.json 接口，无需解析 HTML，每轮几个请求扫全站
-- variant.available 字段直接给出有货/卖空，精确到颜色
+- 日本站目录只定位商品；真实渲染买家购买控件逐颜色尺码判断库存
 - 支持卖空通知 + 补货通知 + 上新通知 + 折扣/回调通知
 - 同时检查日本官网的 Collection 公开，未开售的系列也通知
 - 邮件 + Bark 双通道通知（微信已停用）
@@ -19,6 +18,8 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
+from shopify_buyer_page import (monitor_render_round, confirmed_skus, confirmed_rendered_delists,
+    reconcile_rendered_delists, normalized_label, cli as buyer_cli)
 
 OFFICIAL_ARCHIVE = "https://shop.axesfemme.com/catalog/chalmiere/specialarchive.html"
 OFFICIAL_SERIES_STATE = "_official_series"
@@ -368,7 +369,7 @@ class VariationControls(HTMLParser):
             self.image = official_url(a["src"])
 
 
-def parse_japan_product(code, url, html):
+def parse_japan_product(code, url, html, *, metadata_only=False):
     url = official_url(url)
     name = re.search(r'<h3\b[^>]*class=["\'][^"\']*\bproductName\b[^"\']*["\'][^>]*>(.*?)</h3>', html, re.I | re.S)
     if not name:
@@ -387,7 +388,9 @@ def parse_japan_product(code, url, html):
         sizes.add((color, size))
         stock = marked_text(block, "_stockText")
         soldout = bool(re.search(r"SOLD\s*OUT|在庫なし|在庫切れ|完売|販売終了", stock, re.I))
-        if controls.carts and not soldout:
+        if metadata_only:
+            buyable = None
+        elif controls.carts and not soldout:
             buyable = True
         elif soldout and not controls.carts:
             buyable = False
@@ -421,6 +424,9 @@ def product_events(code, before, after, suppress_new=False):
         if old is None:
             state = {True: "可购", False: "售罄", None: "暂不可核实"}[cur["buyable"]]
             events.append(event("NEW_SKU", cur["label"], cur["image"], key, note=state))
+        elif old["buyable"] is None and type(cur["buyable"]) is bool:
+            kind = "RESTOCK" if cur["buyable"] else "SOLD_OUT"
+            events.append(event(kind, cur["label"], cur["image"], key, note="首次实际买家页核实"))
         elif type(old["buyable"]) is bool and type(cur["buyable"]) is bool and old["buyable"] != cur["buyable"]:
             kind = "RESTOCK" if cur["buyable"] else "SOLD_OUT"
             events.append(event(kind, cur["label"], cur["image"], key))
@@ -452,17 +458,42 @@ def send_japan_alerts(kind, batch):
     return False
 
 
-def load_japan_snapshot(catalog, fetch=fetch_official_html, workers=3):
+def load_japan_snapshot(catalog, observations, previous=None, fetch=None, workers=3):
+    """Only render-confirmed stock is used. HTML is fetched for product metadata/ID mapping only."""
     from concurrent.futures import ThreadPoolExecutor
+    fetch=fetch or fetch_official_html
+    old=(previous or {}).get("products",{})
+    urls={url:code for code,url in catalog.items()}
+    urls.update({v["url"]:code for code,v in old.items() if v.get("url") and v["url"] not in urls})
+    entries=[(urls[url],url,o) for url,o in observations.items() if o.page=="LIVE" and url in urls]
     def one(entry):
-        code, url = entry
+        code,url,observation=entry
+        verified=confirmed_skus(observation,buyable=True)
+        if not verified:
+            return code,None
         try:
-            return code, parse_japan_product(code, url, fetch(url))
+            result=parse_japan_product(code,url,fetch(url),metadata_only=True)
         except Exception as exc:
-            logger.warning("跳过当前无法核实的规格表：%s (%s)", code, type(exc).__name__)
-            return code, None
+            logger.warning("商品元数据读取异常；仅保留历史已确认规格: %s (%s)",code,type(exc).__name__)
+            if code not in old:
+                return code,None
+            result={**old[code],"variants":{k:{**v,"buyable":None} for k,v in old[code]["variants"].items()}}
+        actual={normalized_label(s): (s,b) for s,b in verified.items()}
+        known={}
+        for vid,variant in result["variants"].items():
+            item=actual.get(normalized_label(variant["label"]))
+            if item is None:
+                continue
+            label,buyable=item
+            # Match exact rendered variant identifier as well as visible color/size. No guessing.
+            if observation.identities.get(label)!=vid:
+                continue
+            known[vid]={**variant,"buyable":buyable}
+        if not known:
+            return code,None
+        return code,{**result,"variants":known}
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        return {code: result for code, result in pool.map(one, catalog.items()) if result is not None}
+        return {code:result for code,result in pool.map(one,entries) if result is not None}
 
 
 # The live axes femme invalid-product route currently redirects to generic
@@ -530,7 +561,7 @@ def reconcile_japan(previous, current, official_codes=(), catalog_codes=()):
     pending = dict(previous.get("pending", {})) if previous else {}
     baseline_unparsed = (set(previous.get("baseline_unparsed", [])) if previous
                          else set(catalog_codes) - current.keys())
-    withdrawn = confirmed_keys(previous or {})
+    withdrawn = confirmed_rendered_delists(previous or {})
     for code, result in current.items():
         before = products.get(code)
         if before and code in withdrawn:
@@ -579,45 +610,39 @@ def deliver_japan_pending(pending, current, notify=send_japan_alerts):
 
 
 def check_japan_stock(state, *, dry_run=False):
-    previous = state.get(JP_STATE_KEY)
-    def save_invalidated(new_jp_state):
-        state[JP_STATE_KEY] = new_jp_state
-        save_state(state)
+    previous=state.get(JP_STATE_KEY)
+    catalog_complete=False
     try:
-        catalog = japan_catalog()
-        current = load_japan_snapshot(catalog)
-        if len(current) < max(1, len(catalog) * 0.85):
-            raise ValueError(f"日本站规格读取覆盖率不足：{len(current)}/{len(catalog)}；不报警、不改基线")
-    except Exception:
-        if not dry_run and previous is not None:
-            invalidate_round(previous, save_invalidated)
-        raise
+        catalog=japan_catalog()
+        catalog_complete=bool(catalog)
+    except Exception as exc:
+        logger.warning("日本站目录读取失败；仍逐轮核历史实际买家页: %s",exc)
+        catalog={}
+    targets={url:[] for url in catalog.values()}
+    observations,schedule=monitor_render_round("chalmiere",state,targets)
+    current=load_japan_snapshot(catalog,observations,previous)
+    logger.info("真实买家页本轮验证 %d，产品规格 %d；目录 %d，其余保留历史",len(observations),len(current),len(catalog))
     if dry_run:
-        logger.info("日本站只读验证：%d/%d 商品、%d 规格；无邮件、无状态写入",
-                    len(current), len(catalog), sum(len(v["variants"]) for v in current.values()))
         return
-    updated = reconcile_japan(previous, current, set(state.get(OFFICIAL_SERIES_STATE, {}).get("codes", [])), catalog.keys())
-    state[JP_STATE_KEY] = updated
-    # 不继承旧海外站状态；第一次只建日本站基线。
-    if previous is None:
-        logger.info("日本站库存基线：%d/%d 商品、%d 规格，不重发历史通知",
-                    len(current), len(catalog), sum(len(v["variants"]) for v in current.values()))
+    updated=reconcile_japan(previous,current,set(state.get(OFFICIAL_SERIES_STATE,{}).get("codes",[])),catalog.keys())
     if previous is not None:
-        candidates = delist_candidates(previous, catalog)
-        reconcile_delists(previous, updated, live_keys=current.keys(), candidates=candidates,
-                          probe=probe_delist, send_email=send_email, brand="chalmiere",
-                          logger=logger)
-        # Obsolete unsent stock/price events must not fire after a confirmed
-        # entire-style withdrawal. Newly recovered variants produce fresh events.
-        confirmed = confirmed_keys(updated)
-        for key, event in list(updated["pending"].items()):
+        reconcile_rendered_delists(previous,updated,observations,brand="chalmiere",
+                                  catalog_complete=catalog_complete,catalog_targets=targets,
+                                  logger=logger,send_email=send_email)
+        confirmed=confirmed_rendered_delists(updated)
+        for key,event in list(updated["pending"].items()):
             if event["code"] in confirmed:
                 del updated["pending"][key]
-    deliver_japan_pending(updated["pending"], current)
+    state[JP_STATE_KEY]=updated
+    state["_buyer_page_schedule"]=schedule
+    deliver_japan_pending(updated["pending"],current)
     save_state(state)
-    logger.info("日本站商品规格复核 %d/%d；待送达 %d 条", len(current), len(catalog), len(updated["pending"]))
+    logger.info("日本站真实买家页复核 %d；待送达 %d 条",len(current),len(updated["pending"]))
 
 def main():
+    if "--buyer-stock-dry-run" in sys.argv:
+        buyer_cli(["chalmiere",*sys.argv[sys.argv.index("--buyer-stock-dry-run")+1:]])
+        return
     if "--check-official-series" in sys.argv:
         cards = official_series_cards(fetch_official_html(OFFICIAL_ARCHIVE), datetime.now(timezone.utc))
         latest = next(reversed(cards.values()))
