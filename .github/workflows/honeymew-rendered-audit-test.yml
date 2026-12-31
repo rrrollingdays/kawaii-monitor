@@ -1,0 +1,22 @@
+name: HoneymeW rendered-stock test (isolated)
+on:
+  push:
+    branches:
+      - honey-rendered-audit-20261231
+    paths:
+      - '**honeymew_rendered*.py'
+      - '.github/workflows/honeymew-rendered-audit-test.yml'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'playwright==1.62.0'
+      - run: python -m playwright install chromium --with-deps
+      - run: python -u test_honeymew_rendered_live.py
