@@ -23,6 +23,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
+from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
@@ -228,28 +229,11 @@ def parse_item_page(html):
     return skus, goods_price
 
 def fetch_item_state(gid):
-    """抓单商品详情页并解析。返回 (skus, goods_price, ok)
-    注：Palcloset CDN 会偶发返回无 SKU 区块的页面版本（title 正常、体积正常），
-    遇到空解析先等 5s 重抓一次，两次都空才算失败。"""
-    html = ""
-    for attempt in range(2):
-        try:
-            html = fetch_url_with_retry(f"{BASE_URL}/display/item/{gid}/")
-        except HTTPError as e:
-            logger.warning(f"详情页 HTTP {e.code}: {gid}")
-            return None, 0, False
-        except Exception as e:
-            logger.warning(f"详情页抓取失败: {gid} {e}")
-            return None, 0, False
-        if explicit_unavailable(html):
-            return None, 0, "DELISTED"
-        skus, goods_price = parse_item_page(html)
-        if skus:
-            return skus, goods_price, True
-        if attempt == 0:
-            time.sleep(5)   # 疑似 CDN 抖动页，稍后重抓
-    t = re.search(r'<title>([^<]{0,50})', html)
-    logger.warning(f"详情页解析为空: {gid} | len={len(html)} | title={t.group(1).strip() if t else '无title'}")
+    skus, price, status = read_buyer_page(f"{BASE_URL}/display/item/{gid}/?b={BRAND}", gid)
+    if status == "LIVE":
+        return skus, price, True
+    if status == "DELISTED":
+        return None, 0, "DELISTED"
     return None, 0, False
 
 # ======================== 通知 ========================
@@ -366,9 +350,11 @@ def _notify_sale(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def _notify_priceup(events):
     if len(events) == 1:
@@ -389,9 +375,11 @@ def _notify_priceup(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def _notify_soldout(events):
     if len(events) == 1:
@@ -403,9 +391,11 @@ def _notify_soldout(events):
         title = f"[olive]{len(events)}个SKU卖空"
     body = f'<html><body><h2 style="color:#e74c3c;">🚨 [OLIVE des OLIVE] 商品卖空</h2><p>{len(events)} 个SKU卖空:</p><table style="border-collapse:collapse;">{_event_rows(events, "#e74c3c")}</table></body></html>'
     desp = "### [olive] 卖空\n\n" + _event_desp(events)
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def _notify_restock(events):
     if len(events) == 1:
@@ -417,9 +407,11 @@ def _notify_restock(events):
         title = f"[olive]{len(events)}个SKU补货"
     body = f'<html><body><h2 style="color:#27ae60;">📦 [OLIVE des OLIVE] 补货通知</h2><p>{len(events)} 个SKU补货:</p><table style="border-collapse:collapse;">{_event_rows(events, "#27ae60")}</table></body></html>'
     desp = "### [olive] 补货通知\n\n" + _event_desp(events)
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
 
 def _notify_new(events):
     if len(events) == 1:
@@ -431,28 +423,26 @@ def _notify_new(events):
         title = f"[olive]{len(events)}个上新"
     body = f'<html><body><h2 style="color:#e67e22;">🆕 [OLIVE des OLIVE] 上新通知</h2><p>{len(events)} 个SKU上新:</p><table style="border-collapse:collapse;">{_event_rows(events, "#e67e22")}</table></body></html>'
     desp = "### [olive] 上新通知\n\n" + _event_desp(events)
-    send_email(subject, body)
+    if not send_email(subject, body):
+        return False
     send_wechat(title, desp)
     send_bark(title, desp)
+    return True
+
+def _notify_open(events):
+    subject = f"🔔 [olive] {len(events)} 个SKU正式开售"
+    body = f'<html><body><h2>{subject}</h2><table>{_event_rows(events, "#27ae60")}</table></body></html>'
+    return send_email(subject, body)
 
 def notify_events(events):
-    if not events:
-        return
-    soldout = [e for e in events if e["type"] == "SOLD_OUT"]
-    restock = [e for e in events if e["type"] == "RESTOCK"]
-    new = [e for e in events if e["type"] == "NEW"]
-    sale = [e for e in events if e["type"] == "SALE"]
-    priceup = [e for e in events if e["type"] == "PRICE_UP"]
-    if new:
-        _notify_new(new)
-    if sale:
-        _notify_sale(sale)
-    if priceup:
-        _notify_priceup(priceup)
-    if soldout:
-        _notify_soldout(soldout)
-    if restock:
-        _notify_restock(restock)
+    pending=[]
+    for kind, notify in (("NEW", _notify_new), ("SALE", _notify_sale),
+                         ("PRICE_UP", _notify_priceup), ("SOLD_OUT", _notify_soldout),
+                         ("RESTOCK", _notify_restock), ("OPEN", _notify_open)):
+        batch=[e for e in events if e["type"]==kind]
+        if batch and not notify(batch):
+            pending.extend(batch)
+    return pending
 
 # ======================== 状态管理 ========================
 def load_state():
@@ -500,7 +490,7 @@ def main():
     prior_records = prev.get("_delist", {}).get("records", {})
     def historical_candidate(gid, old):
         historical_skus = old.get("skus", {})
-        if not any(v.get("state") == "OK" for v in historical_skus.values()):
+        if not any(v.get("state") in ("OK", "UPCOMING") for v in historical_skus.values()):
             return None
         labels = [f"{v.get('variant','')} / {v.get('size','')} [SKU {sid}]".strip(" /")
                   for sid, v in historical_skus.items()]
@@ -528,9 +518,14 @@ def main():
 
     for gid in targets:
         info = list_goods.get(gid) or prev_goods.get(gid, {})
-        skus, goods_price, ok = fetch_item_state(gid)
+        try:
+            skus, goods_price, ok = fetch_item_state(gid)
+        except ScanBlocked:
+            invalidate_round(prev, save_state)
+            logger.warning("真实购买页验证受阻，停止本轮；不发通知、不改库存")
+            return
         if ok is not True:
-            observed[gid] = "DELISTED" if ok == "DELISTED" else "UNKNOWN"
+            observed[gid] = "DELISTED" if ok == "DELISTED" and gid not in list_goods else "UNKNOWN"
             failed += 1
             if ok != "DELISTED":
                 transient += 1
@@ -573,13 +568,15 @@ def main():
                                    "number": gid, "url": url, "image": image,
                                    "time": datetime.now().isoformat()})
                     logger.info(f"🆕 新SKU: {name} - {label}")
-                elif old.get("state") == "OUT" and s["state"] == "OK":
+                elif old.get("state") == "UPCOMING" and s["state"] == "OK":
+                    events.append({"type":"OPEN","product_name":name,"sku":label,"number":gid,"url":url,"image":image,"time":datetime.now().isoformat()})
+                elif old.get("state") == "OUT" and s["state"] in ("OK", "UPCOMING"):
                     events.append({"type": "RESTOCK", "product_name": name, "sku": label,
                                    "number": gid, "url": url, "image": image,
                                    "source_sku_id": scd, "stock_hint": s.get("stock_hint", ""),
                                    "time": datetime.now(timezone.utc).isoformat()})
                     logger.info(f"📦 补货: {name} - {label}")
-                elif old.get("state") == "OK" and s["state"] == "OUT":
+                elif old.get("state") in ("OK", "UPCOMING") and s["state"] == "OUT":
                     events.append({"type": "SOLD_OUT", "product_name": name, "sku": label,
                                    "number": gid, "url": url, "image": image,
                                    "source_sku_id": scd, "stock_hint": s.get("stock_hint", ""),
@@ -600,7 +597,7 @@ def main():
                     if discount >= 2:
                         events.append({"type": "SALE", "product_name": name, "sku": "全色", "number": gid, "url": url, "image": image, "new_price": goods_price, "discount": f"{discount}%", "compare_txt": f"¥{old_price:,} →", "time": datetime.now().isoformat()})
                         logger.info(f"📉 折扣: {name} ¥{old_price:,}→¥{goods_price:,}")
-            new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": skus}
+            new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": merge_history(prev_skus, skus)}
 
         time.sleep(ITEM_DELAY)
 
@@ -615,7 +612,7 @@ def main():
     if first_run:
         logger.info(f"基线建立完成: {len(new_goods_state)} 商品已记录，下一轮开始正常监控")
     elif events:
-        notify_events(events)
+        logger.info("库存事件待发")
     else:
         logger.info("本轮无变化")
 
@@ -632,7 +629,11 @@ def main():
                       probe=lambda candidate: observed.get(candidate["code"], "UNKNOWN"),
                       send_email=send_email, brand="olive", logger=logger,
                       max_probes=DELIST_PROBE_LIMIT)
+    final_state["_pending_events"] = prev.get("_pending_events", []) + events
     save_state(final_state)
+    if not first_run:
+        final_state["_pending_events"] = notify_events(final_state["_pending_events"])
+        save_state(final_state)
     logger.info(f"状态已保存（{len(seen_goods)} 个商品）")
 
     destination = os.environ.get("OLIVE_STOCK_UPDATES_CSV")
@@ -656,4 +657,7 @@ def main():
             logger.exception("OLIVE 全品牌库存变化导出失败")
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        close_browser()
