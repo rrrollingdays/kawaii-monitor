@@ -23,7 +23,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
-from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards
+from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards, scan_round_id, reconcile_variant_absence, ambiguous_variant_identity, clear_variant_absence, VARIANT_ABSENCE_KEY, variant_absence_note
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
@@ -134,13 +134,16 @@ def parse_list_page(html):
         goods.setdefault(gid, {"name": name, "image": img, "url": f"{BASE_URL}/display/item/{gid}/?b={BRAND}"})
     return list(goods.values())
 
+class CatalogRows(dict):
+    variant_catalog_complete=False
+
 class CatalogIncomplete(ValueError):
     """Catalog shape/coverage is incomplete; access errors remain separate."""
 
 
 def fetch_list_goods():
     def read_catalog(url, max_pages, require_total=True):
-        out={}; cards=0; first_total=None; expected_last=None
+        out=CatalogRows(); cards=0; first_total=None; expected_last=None
         for page in range(1,max_pages+1):
             source=fetch_url_with_retry(f"{url}&p={page}")
             try:
@@ -160,6 +163,7 @@ def fetch_list_goods():
             if page==last:
                 if first_total is not None and cards!=first_total:
                     raise CatalogIncomplete("目录卡片数量不完整")
+                out.variant_catalog_complete=first_total is not None and cards==first_total
                 return out
             time.sleep(LIST_PAGE_DELAY)
         raise CatalogIncomplete("目录分页上限，不采用残缺结果")
@@ -168,6 +172,7 @@ def fetch_list_goods():
     doll=read_catalog(f"{BASE_URL}/display/display/?mode=zSearch&section_cd=dollmim1st&stock=0&g=1&type=01",MAX_PAGES,require_total=False)
     for gid,info in doll.items():
         out.setdefault(gid,info)
+    out.variant_catalog_complete=out.variant_catalog_complete and doll.variant_catalog_complete
     return out
 
 # ======================== 详情页：库存真相 ========================
@@ -378,8 +383,8 @@ def _notify_soldout(events):
     else:
         subject = f"🚨 [olive] {len(events)} 个SKU卖空"
         title = f"[olive]{len(events)}个SKU卖空"
-    body = f'<html><body><h2 style="color:#e74c3c;">🚨 [OLIVE des OLIVE] 商品卖空</h2><p>{len(events)} 个SKU卖空:</p><table style="border-collapse:collapse;">{_event_rows(events, "#e74c3c")}</table></body></html>'
-    desp = "### [olive] 卖空\n\n" + _event_desp(events)
+    body = f'<html><body><h2 style="color:#e74c3c;">🚨 [OLIVE des OLIVE] 商品卖空</h2><p>{len(events)} 个SKU卖空:</p><table style="border-collapse:collapse;">{_event_rows(events, "#e74c3c")}</table>{variant_absence_note(events)}</body></html>'
+    desp = "### [olive] 卖空\n\n" + _event_desp(events)+variant_absence_note(events,html_format=False)
     if not send_email(subject, body):
         return False
     send_wechat(title, desp)
@@ -451,6 +456,11 @@ def save_state(state):
         pass
 
 # ======================== 主逻辑 ========================
+def invalidate_all_rounds(prev, save_state):
+    cleaned=clear_variant_absence(prev)
+    if not invalidate_round(cleaned,save_state) and cleaned != prev:
+        save_state(cleaned)
+
 def main():
     if "--test-notify" in sys.argv:
         notify_events([
@@ -468,19 +478,19 @@ def main():
             raise CatalogIncomplete(f"目录仅 {len(list_goods)} 商品")
     except ScanBlocked as e:
         logger.warning("官网访问受阻，本轮停止，保留旧状态")
-        invalidate_round(prev, save_state)
+        invalidate_all_rounds(prev, save_state)
         return
     except CatalogIncomplete as e:
         catalog_complete = False
         list_goods = {}
         if not prev.get("_goods"):
             logger.warning(f"初始目录无完整证据: {e}，无法建立基线")
-            invalidate_round(prev, save_state)
+            invalidate_all_rounds(prev, save_state)
             return
         logger.warning(f"目录安全闸未通过: {e}；只核对已知历史SKU，禁止本轮新增及下架推断")
     except Exception as e:
         logger.warning(f"官方目录请求失败: {e}，本轮作废，保留旧状态")
-        invalidate_round(prev, save_state)
+        invalidate_all_rounds(prev, save_state)
         return
 
     prev_goods = prev.get("_goods", {})           # {gid: {"name","image","url","skus":{}}}
@@ -510,6 +520,9 @@ def main():
     logger.info(f"{'首次运行' if first_run else 'olive v2 启动'}: 本轮体检 {len(targets)} 个商品 (列表发现 {len(list_goods)})")
 
     events = []
+    variant_round = scan_round_id()
+    variant_counts = {}
+    prior_variants = prev.get(VARIANT_ABSENCE_KEY, {})
     new_goods_state = dict(prev_goods)
     new_prices = dict(prev.get("_prices", {}))
     observed = {}
@@ -522,9 +535,12 @@ def main():
         try:
             skus, goods_price, ok = fetch_item_state(gid)
         except ScanBlocked:
-            invalidate_round(prev, save_state)
+            invalidate_all_rounds(prev, save_state)
             logger.warning("真实购买页验证受阻，停止本轮；不发通知、不改库存")
             return
+        if ok is True and ambiguous_variant_identity(prev_goods.get(gid, {}).get("skus", {}), skus):
+            ok = "UNKNOWN"
+            logger.warning("规格身份疑似替换，本轮保留: %s", gid)
         if ok is not True:
             observed[gid] = "DELISTED" if catalog_complete and ok == "DELISTED" and gid not in list_goods else "UNKNOWN"
             failed += 1
@@ -610,14 +626,23 @@ def main():
                     if discount >= 2:
                         events.append({"type": "SALE", "product_name": name, "sku": "全色", "number": gid, "url": url, "image": image, "new_price": goods_price, "discount": f"{discount}%", "compare_txt": f"¥{old_price:,} →", "time": datetime.now().isoformat()})
                         logger.info(f"📉 折扣: {name} ¥{old_price:,}→¥{goods_price:,}")
-            new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": merge_history(prev_skus, skus)}
+            merged, counts, removed = reconcile_variant_absence(
+                prev_skus, skus, prior_variants.get(gid,{}), variant_round,
+                catalog_verified=catalog_complete and getattr(list_goods,'variant_catalog_complete',False), whole_delisted=gid in tombstones)
+            if counts:variant_counts[gid]=counts
+            for scd, old in removed.items():
+                label=f"{old['variant']} / {old['size']}".strip(" /")
+                events.append({"type":"SOLD_OUT","product_name":name,"sku":label,
+                               "source_sku_id":scd,"number":gid,"url":url,"image":image,
+                               "stock_hint":"THREE_COMPLETE_OPTION_ABSENCES","absence_runs":old["absence_runs"],"time":datetime.now(timezone.utc).isoformat()})
+            new_goods_state[gid] = {"name": name, "image": image, "url": url, "skus": merged}
 
         time.sleep(ITEM_DELAY)
 
     # 失败率防线：详情页大面积失败 → 数据不可信 → 本轮作废
     if targets and transient / len(targets) > MAX_ITEM_FAILURE_RATE:
         logger.warning(f"详情页失败率 {transient}/{len(targets)} 超阈值，本轮作废，保留旧状态")
-        invalidate_round(prev, save_state)
+        invalidate_all_rounds(prev, save_state)
         return
 
     logger.info(f"本轮完成: {len(targets)} 商品体检, {failed} 失败, {len(events)} 个变化")
@@ -631,7 +656,7 @@ def main():
 
     seen_goods |= set(new_goods_state.keys())
     final_state = {**prev, "_goods": new_goods_state, "_seen_goods": sorted(seen_goods),
-                   "_prices": new_prices}
+                   "_prices": new_prices, VARIANT_ABSENCE_KEY:variant_counts}
     final_state.pop("_fail_count", None)
     live_keys = {gid for gid, status in observed.items() if status == "LIVE"}
     # Candidate probe only reuses this round's exact detail evidence. Missing
