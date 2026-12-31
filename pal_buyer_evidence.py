@@ -88,7 +88,10 @@ SNAPSHOT_JS = "() => {\n  const visible = el => !!el && el.getClientRects().leng
 
 def read_buyer_page(requested, gid):
     global _blocked
-    page=browser_page()
+    try:
+        page=browser_page()
+    except Exception as e:
+        raise ScanBlocked('ordinary browser unavailable') from e
     try:
         response=page.goto(requested,wait_until='load',timeout=30000)
         if response and response.status in (401,403,429,503):
