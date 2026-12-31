@@ -3,7 +3,7 @@
 """
 bubblesclothing.jp (BUBBLES) 卖空/补货/上新监控脚本
 - Shopify 平台，通过全站 products.json 接口一次性获取全部商品
-- 通过 variant 的 available 字段判断是否卖空
+- 仅通过真实渲染买家购买控件判断库存；JSON仅目录与价格
 - 支持卖空通知 + 补货通知 + 上新通知
 - 邮件(多收件人) + 微信 + Bark(带图) 三通道通知
 """
@@ -15,6 +15,9 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from shopify_delist import confirmed_keys, is_catalog_complete, product_code, reconcile_shopify
 from delist_guard import invalidate_round
+from shopify_buyer_page import (catalog_url, collect_catalog_targets, monitor_render_round,
+    append_live_history, confirmed_skus, confirmed_rendered_delists,
+    reconcile_rendered_delists, notify_new_skus, notification_key, deliver_verified_pending, cli as buyer_cli)
 from urllib.parse import urlencode, unquote
 
 # ======================== 配置 ========================
@@ -72,11 +75,8 @@ def fetch_url_with_retry(url, retries=3, base_delay=2):
         try:
             return fetch_url(url)
         except HTTPError as e:
-            if e.code == 429 and attempt < retries:
-                delay = base_delay * (2 ** (attempt - 1))
-                logger.warning(f"429 限流，{delay}s 后重试 ({attempt}/{retries}): {url}")
-                time.sleep(delay)
-                continue
+            # Catalog rate-limit is a stop signal for that endpoint; historical public
+            # buyer pages remain the normal independent stock check.
             raise
         except Exception:
             if attempt < retries:
@@ -215,23 +215,20 @@ def send_bark(title, desp):
     return False
 
 def notify_events(events):
-    if not events:
-        return
-    soldout_events = [e for e in events if e["type"] == "SOLD_OUT"]
-    restock_events = [e for e in events if e["type"] == "RESTOCK"]
-    new_events = [e for e in events if e["type"] == "NEW"]
-    sale_events = [e for e in events if e["type"] == "SALE"]
-    priceup_events = [e for e in events if e["type"] == "PRICE_UP"]
-    if new_events:
-        _notify_new(new_events)
-    if sale_events:
-        _notify_sale(sale_events)
-    if priceup_events:
-        _notify_priceup(priceup_events)
-    if soldout_events:
-        _notify_soldout(soldout_events)
-    if restock_events:
-        _notify_restock(restock_events)
+    """Return only event keys whose existing QQ mail channel confirmed delivery."""
+    delivered=set()
+    handlers={"NEW":_notify_new, "NEW_SKU":lambda batch:notify_new_skus("bubbles",batch,send_email),
+              "SALE":_notify_sale,"PRICE_UP":_notify_priceup,"SOLD_OUT":_notify_soldout,"RESTOCK":_notify_restock}
+    for kind,handler in handlers.items():
+        rows=[e for e in events if e["type"]==kind]
+        if not rows:
+            continue
+        try:
+            if handler(rows) is True:
+                delivered.update(notification_key(e) for e in rows)
+        except Exception:
+            logger.exception("通知失败，等待再次核验：%s",kind)
+    return delivered
 
 def _notify_sale(events):
     if len(events) == 1:
@@ -252,9 +249,10 @@ def _notify_sale(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_priceup(events):
     if len(events) == 1:
@@ -275,9 +273,10 @@ def _notify_priceup(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_soldout(events):
     if len(events) == 1:
@@ -298,9 +297,10 @@ def _notify_soldout(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_restock(events):
     if len(events) == 1:
@@ -321,9 +321,10 @@ def _notify_restock(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 def _notify_new(events):
     if len(events) == 1:
@@ -344,9 +345,10 @@ def _notify_new(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
+    sent = send_email(subject, body)
     send_wechat(title, desp)
     send_bark(title, desp)
+    return sent is True
 
 # ======================== 状态管理 ========================
 def load_state():
@@ -367,6 +369,9 @@ def save_state(state):
 
 # ======================== 主逻辑 ========================
 def main():
+    if "--buyer-stock-dry-run" in sys.argv:
+        buyer_cli(["bubbles",*sys.argv[sys.argv.index("--buyer-stock-dry-run")+1:]])
+        return
     if "--test-notify" in sys.argv:
         notify_events([
             {"type": "SOLD_OUT", "product_name": "【测试】ハイネックボタンアンサンブル", "sku": "ブラックチェック / F", "number": "bs72300", "url": "https://bubblesclothing.jp/products/bs72300", "image": "https://cdn.shopify.com/s/files/1/0718/1978/8362/files/171_F_1_76059f89-25df-4140-b465-fd60cc528abd.jpg?v=1788932934", "time": datetime.now().isoformat()},
@@ -376,20 +381,21 @@ def main():
         ])
         return
 
-    # 一次拿全部商品（含 SKU 卖空状态）
-    try:
-        products = fetch_all_products()
-    except Exception as e:
-        logger.warning(f"获取商品列表失败: {e}，本轮跳过，保留旧状态")
-        invalidate_round(load_state(), save_state)
-        return
-    if not products:
-        logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
-        invalidate_round(load_state(), save_state)
-        return
-
+    # 目录只用于商品/规格标识与价格；旧目录失败时仍轮巡已知真实买家页。
+    global _delist_catalog_complete
+    _delist_catalog_complete = False
     prev = load_state()
-    confirmed = confirmed_keys(prev)
+    try:
+        products = fetch_all_products() or []
+    except Exception as e:
+        logger.warning("目录读取异常，继续历史买家页核对: %s", e)
+        products = []
+        _delist_catalog_complete = False
+    targets = collect_catalog_targets("bubbles", products)
+    observations, schedule = monitor_render_round("bubbles", prev, targets)
+    logger.info("真实买家页本轮验证 %d 个目标；其余保留旧库存，不宣称全量", len(observations))
+    products = append_live_history("bubbles", products, prev, observations)
+    confirmed = confirmed_rendered_delists(prev)
 
     # 上新检测：维护一个独立的"已见过商品"集合
     seen_urls = set(prev.get("_seen_urls", []))
@@ -405,29 +411,28 @@ def main():
     if first_run:
         logger.info("首次运行：建立基线状态，本轮不发通知")
     else:
-        logger.info(f"bubbles 监控启动: 本轮全量扫描 {len(products)} 个商品 (已有状态 {products_with_skus} 个)")
+        logger.info(f"bubbles 监控启动: 本轮目录/历史条目 {len(products)}，实测仅已报告的购买页 (已有状态 {products_with_skus} 个)")
 
     new_state = {}
     new_prices = {}
+    actual_prices = {}
     events = []
 
     for p in products:
         handle = p.get("handle", "")
         if not handle:
             continue
-        url = f"{BASE_URL}/products/{handle}"
+        url = catalog_url("bubbles", handle)
 
-        # 解析全部 SKU 状态（JSON 的 available 字段）+ 价格
+        # 只有稳定可见的真实购买控件能决定库存；目录仅供价格/图片
         variants = p.get("variants", [])
-        cur = {}
+        cur = confirmed_skus(observations.get(url), buyable=False)
         cur_prices = {}
         img_by_name = {}
         for v in variants:
             vname = v.get("title") or v.get("option1") or str(v.get("id", ""))
             if not vname:
                 continue
-            if "available" in v:
-                cur[vname] = not v["available"]
             try:
                 pr = int(float(v.get("price") or 0))
                 cp = int(float(v.get("compare_at_price") or 0))
@@ -439,12 +444,12 @@ def main():
             src = clean_img_url(fi.get("src", ""))
             if src:
                 img_by_name[vname] = src
-        if not cur:
-            continue
-
         name = p.get("title", handle)
-        new_state[url] = {"name": name, "skus": cur}
-        new_prices[url] = cur_prices
+        if cur:
+            new_state[url] = {"name": name, "skus": {**prev.get(url, {}).get("skus", {}), **cur}}
+        if cur_prices:
+            actual_prices[url] = cur_prices
+            new_prices[url] = {**prev.get("_prices", {}).get(url, {}), **cur_prices}
 
         # 主图
         images = p.get("images", [])
@@ -455,13 +460,14 @@ def main():
 
         recovered = product_code(url, True) in confirmed
         is_new = url not in seen_urls and not recovered
-        seen_urls.add(url)
+        if cur or first_run:
+            seen_urls.add(url)
 
         # 首轮建基线：只记录状态，不做事件检测
         if first_run:
             continue
 
-        if is_new:
+        if is_new and cur:
             # ===== 上新 =====
             first_sku = next(iter(cur.keys()), "")
             sku_image = img_by_name.get(first_sku, "") or main_image
@@ -473,8 +479,12 @@ def main():
             if recovered:
                 prev_skus = {label: True for label in cur}
             for sn, so in cur.items():
-                was = prev_skus.get(sn, False)
                 sku_image = img_by_name.get(sn, "") or main_image
+                if sn not in prev_skus:
+                    events.append({"type":"NEW_SKU","product_name":name,"sku":sn,"number":product_number,
+                                   "url":url,"image":sku_image,"status":observations[url].skus[sn],"time":datetime.now().isoformat()})
+                    continue
+                was = prev_skus[sn]
                 if so and not was:
                     events.append({"type": "SOLD_OUT", "product_name": name, "sku": sn, "number": product_number, "url": url, "image": sku_image, "time": datetime.now().isoformat()})
                     logger.info(f"🚨 卖空: {name} - {sn}")
@@ -519,9 +529,7 @@ def main():
 
     if first_run:
         logger.info(f"基线建立完成: {len(new_state)} 个商品已记录，下一轮开始正常监控")
-    elif events:
-        notify_events(events)
-    else:
+    elif not events:
         logger.info("本轮无变化")
 
     # 合并旧状态（保留已下架商品的旧数据，防止误报）
@@ -529,13 +537,17 @@ def main():
     final_state.update(new_state)
     final_state["_seen_urls"] = sorted(seen_urls)
     final_state["_prices"] = {**prev.get("_prices", {}), **new_prices}
+    final_state["_buyer_page_schedule"] = schedule
+    logger.info("真实买家页覆盖：%s",schedule.get("coverage",{}))
     if not first_run:
-        reconcile_shopify(prev, final_state, current=new_state,
-                          catalog_keys=[f"{BASE_URL}/products/{p.get('handle', '')}" for p in products],
-                          catalog_complete=_delist_catalog_complete,
-                          key_to_url=lambda url: url, collapse_suffix=True,
-                          buyable=False, brand="BUBBLES",
-                          logger=logger, send_email=send_email)
+        reconcile_rendered_delists(prev, final_state, observations, brand="bubbles",
+                                  catalog_complete=_delist_catalog_complete,
+                                  catalog_targets=targets, logger=logger, send_email=send_email)
+        def price_matches(event):
+            row=actual_prices.get(event["url"],{}).get(event["sku"])
+            return None if row is None else row["price"]==event.get("new_price")
+        deliver_verified_pending(prev,final_state,events,observations,notify_events,
+                                 brand="bubbles",logger=logger,price_matches=price_matches)
     save_state(final_state)
     logger.info(f"状态已保存（已记录 {len(seen_urls)} 个商品）")
 
