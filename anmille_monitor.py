@@ -3,7 +3,8 @@
 import os, re, json, time, logging, html, sys
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode, urlsplit, parse_qs, urljoin
-from concurrent.futures import ThreadPoolExecutor
+import asyncio
+from mycolor_evelyn_anmille_rendered_probe import scan_rendered_catalog, audit_summary, RenderUnknown
 from evelyn_monitor import fetch_html, parse_item_stock, send_email, send_bark, BASE_HEADERS, resolve_recipients, EMAIL_TO
 from delist_html_evidence import fetch_evidence, same_route, texts
 
@@ -79,66 +80,52 @@ def integer(v):
     if not re.fullmatch(r"\d+",s): raise ValueError("invalid numeric value")
     return int(s)
 
-def parse_detail(h,code,route,fetch=fetch_html,now=None):
-    st=re.search(r"\bvar\s+store_id\s*=\s*['\"](\d+)['\"]",h)
-    hn=re.search(r"<th>\s*品番\s*</th>\s*<td>([^<]+)</td>",h)
-    if not st or st[1]!="1" or not hn or html.unescape(hn[1].strip())!=code or not route.startswith("1_2_"+code+"_"):
-        raise ValueError("not exact AN MILLE Japan detail")
-    obj=parse_item_stock(h)
-    api=BASE+"/apis/goods/stock.json?"+urlencode({"detail_disp_manage_code":route,"store_id":"1"})
-    response=json.loads(fetch(api))
-    if response.get("status")!="success" or not isinstance(response.get("list"),list):
-        raise ValueError("stock API unsuccessful")
-    qty={}
-    for row in response["list"]:
-        gid=str(row["goods_id"])
-        stock=((row.get("goods_store_stocks") or {}).get("1") or {}).get("1")
-        if not isinstance(stock,dict) or "stock" not in stock: continue
-        if gid in qty: raise ValueError("duplicate real stock")
-        qty[gid]=integer(stock["stock"])
-    sku={}; used=set()
+def rendered_metadata(doc):
+    """Static public price and shipping metadata only, matched to rendered SKU keys."""
+    h=doc["metadata_html"]; obj=parse_item_stock(h)
+    meta={}
     for col in obj["colors"]:
         cc=str(col.get("color_code","")).strip()
-        name=str(col.get("color_name","")).strip()
-        if not cc or not name or not col.get("sizes"): raise ValueError("incomplete color")
-        for sz in col["sizes"]:
-            gid=str(sz.get("goods_id",""))
+        for sz in col.get("sizes") or []:
             sc=str(sz.get("size_code","")).strip()
             sn=str(sz.get("size_name","")).strip()
-            selling,end=str(sz.get("is_selling")),str(sz.get("is_selling_end"))
-            if not gid or gid not in qty or gid in used or not sc or not sn or selling not in ("","0","1") or end not in ("","0","1"):
-                raise ValueError("missing/invalid SKU real stock")
-            used.add(gid)
+            if not cc or not sc or not sn:raise RenderUnknown("incomplete price metadata SKU")
+            k=cc+"-"+sc
+            if k in meta:raise RenderUnknown("duplicate price metadata SKU")
             original=integer(sz.get("size_proper") or col.get("color_proper"))
             price=integer(sz.get("size_sale") or col.get("color_sale") or original)
-            if not original or not price: raise ValueError("invalid price")
-            starts=opening_date(sz.get("arrival_request_wording",""),now) if selling!="1" and end=="1" else None
-            state="UPCOMING" if starts else ("OK" if qty[gid]>0 and selling=="1" and end=="1" else "OUT")
-            k=cc+"-"+sc
-            if k in sku: raise ValueError("duplicate color/size")
-            sku[k]={"label":name+"("+cc+") / "+sn,"color":cc,"size":sn,"state":state,"qty":qty[gid],
-                    "price":price,"original":original,"opens_at_jst":starts.isoformat() if starts else "",
-                    "shipping":str(sz.get("color_deliveryDate") or "")}
-    if not sku: raise ValueError("empty real SKU")
-    return sku
+            if not original or not price:raise RenderUnknown("invalid price metadata")
+            meta[k]={"price":price,"original":original,"shipping":str(sz.get("color_deliveryDate") or ""), "size":sn}
+    return meta
 
-def read_product(info,fetch=fetch_html):
-    c=info["code"]; all_skus={}; urls=[]
-    for d,cols in sorted(info["routes"].items()):
-        url=BASE+"/item/detail/"+d+"?menu_store_id=3"
-        skus=parse_detail(fetch(url),c,d,fetch)
-        if not set(cols).issubset({s["color"] for s in skus.values()}):
-            raise ValueError("catalog colors missing from detail")
-        urls.append(url)
-        for k,v in skus.items():
+def rendered_anmille_product(info,parts):
+    all_skus={};urls=[]
+    for doc in parts:
+        meta=rendered_metadata(doc)
+        url=doc["url"];urls.append(url)
+        if set(doc["rows"])!=set(meta):
+            raise RenderUnknown("rendered SKU and metadata identity mismatch")
+        for k,row in doc["rows"].items():
+            state=row["state"]
+            if state not in ("OK","OUT","UPCOMING"):raise RenderUnknown("ambiguous rendered SKU")
+            m=meta[k];sn=row["size_name"];cc=row["color_code"]
+            if sn!=m["size"]:raise RenderUnknown("size metadata mismatch")
+            v={"label":row["color_name"]+"("+cc+") / "+sn,"color":cc,"size":sn,"state":state,
+               "price":m["price"],"original":m["original"],"opens_at_jst":row["opens_at_jst"],
+               "shipping":m["shipping"],"url":url}
             if k in all_skus:
-                # Overlapping routes are allowed only if the exact real SKU attributes agree.
-                if {x:y for x,y in all_skus[k].items() if x!="url"}!=v:
-                    raise ValueError("conflicting suffix variation")
+                if {x:y for x,y in all_skus[k].items() if x!="url"}!={x:y for x,y in v.items() if x!="url"}:
+                    raise RenderUnknown("conflicting rendered SKU route")
                 continue
-            all_skus[k]=dict(v,url=url)
-    if not all_skus: raise ValueError("no real SKU rows")
-    return {"code":c,"name":info["name"],"url":urls[0],"urls":urls,"image":info["image"],"skus":all_skus}
+            all_skus[k]=v
+    if not all_skus:raise RenderUnknown("no rendered SKUs")
+    return {"code":info["code"],"name":info["name"],"url":urls[0],"urls":urls,"image":info["image"],"skus":all_skus}
+
+def scan_items(catalog):
+    return asyncio.run(scan_rendered_catalog("An MILLE",catalog,rendered_anmille_product))
+
+def stock_view(p):
+    return {k:v["state"] for k,v in p.get("skus",{}).items() if v.get("state") in ("OK","OUT","UPCOMING")}
 
 def absent_confirmation(old,fetch=fetch_evidence):
     code=old["code"]
@@ -190,9 +177,10 @@ def valid_pending(e,current,delisted):
     if not cur: return None
     k=e["key"]; kind=e["type"]
     if kind=="NEW_PRODUCT": return True
-    if kind=="NEW_SKU": return k in cur["skus"]
+    if kind=="NEW_SKU": return True if k in cur["skus"] else None
     if kind in ("SALE","PRICE_UP"):
         return all(cur["skus"].get(x,{}).get("price")==e["new_price"] for x in e["keys"])
+    if k not in cur["skus"]: return None
     return cur["skus"].get(k,{}).get("state")=={"SOLD_OUT":"OUT","RESTOCK":"OK","OPEN":"OK","UPCOMING":"UPCOMING"}[kind]
 
 def event_id(e):
@@ -261,7 +249,7 @@ def reconcile(prev,catalog,current,errors,absent=absent_confirmation):
                 delisted.add(c)
                 ev.append(event("DELISTED",p,labels=[s["label"] for s in p["skus"].values()]))
         else: counts.pop(c,None)
-    seen.update(catalog)
+    seen.update(current)
     ready={}; waiting=[]
     if not first:
         for e in prev.get("pending",[]):
@@ -273,6 +261,19 @@ def reconcile(prev,catalog,current,errors,absent=absent_confirmation):
             "last_catalog":sorted(catalog),"pending":waiting+list(ready.values())}, waiting, list(ready.values())
 
 def main():
+    if "--rendered-audit" in sys.argv:
+        catalog,cards=discover(lambda url:fetch_html(url,retries=1))
+        current,errors=scan_items(catalog)
+        previous=load().get("goods",{})
+        audit_summary("An MILLE",catalog,current,errors,previous,stock_view)
+        for c in sorted(set(previous)-set(catalog)):
+            try:
+                if absent_confirmation(previous[c]):print("PUBLIC_EXPLICIT_ABSENT_CANDIDATE",c,flush=True)
+            except Exception as exc:
+                print("UNKNOWN_ABSENCE",c,str(exc),flush=True)
+                if "429" in str(exc) or "403" in str(exc):break
+        if errors:raise RuntimeError("Read-only audit incomplete; unknowns retained")
+        return
     recipients=resolve_recipients()
     if len(recipients)!=1 or not recipients[0].lower().endswith("@qq.com"):
         raise RuntimeError("AN MILLE requires existing approved QQ-only recipient configuration")
@@ -281,23 +282,16 @@ def main():
             raise RuntimeError("test email rejected")
         log.info("AN MILLE test email accepted");return
     prev=load()
-    try: catalog,cards=discover()
+    try: catalog,cards=discover(lambda url:fetch_html(url,retries=1))
     except Exception:
         # An invalid whole round breaks consecutive absence evidence; never emit or update SKU.
         if prev:
             prev["absent_count"]={};save(prev)
         raise
-    current={}; errors={}
-    def worker(entry):
-        c,info=entry
-        try: return c,read_product(info),None
-        except Exception as exc: return c,None,str(exc)
-        finally: time.sleep(.6)
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        for i,(c,p,err) in enumerate(pool.map(worker,sorted(catalog.items())),1):
-            if err: errors[c]=err;log.warning("unknown %s: %s",c,err)
-            else: current[c]=p
-            if i%20==0: log.info("details %d/%d",i,len(catalog))
+    try:current,errors=scan_items(catalog)
+    except Exception:
+        if prev:prev["absent_count"]={};save(prev)
+        raise
     try: state,waiting,ready=reconcile(prev,catalog,current,errors)
     except Exception:
         if prev: prev["absent_count"]={};save(prev)
