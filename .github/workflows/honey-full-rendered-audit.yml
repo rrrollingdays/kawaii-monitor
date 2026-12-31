@@ -1,0 +1,27 @@
+name: HoneymeW rendered full audit (isolated)
+on:
+  push:
+    branches: [honey-rendered-audit-20261231]
+    paths: ['.github/workflows/honey-full-rendered-audit.yml']
+permissions:
+  contents: read
+jobs:
+  read-only-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'playwright==1.62.0' 'cryptography==46.0.3'
+      - run: python -m playwright install chromium --with-deps
+      - run: python -u honey_full_audit.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: honeymew-rendered-encrypted
+          path: honeymew_rendered_encrypted.json
+          retention-days: 1
+          if-no-files-found: error
