@@ -3,7 +3,7 @@
 """
 evelyn (evelyn.tokyo.jp, 仅主牌 brand_id=1，不含 An MILLE/Rilly emulie) 卖空/补货/上新/折扣监控
 - 列表页 /item?brand_id=1&page=N 翻页拿全部卡片（卡片自带 data-ga_ec_goods_id=货号）
-- 详情页 item_stock 对应商品 ID + 日本网购 /apis/goods/stock.json 真实数量及销售标志；严禁使用占位库存文字
+- 详情页逐路由打开实际日本购买控件；只认可见可购买、实际售罄或明确未来发售；UNKNOWN不改。
 - 按唯一货号(品番)抓详情页，避免重复；同品番多色一次拿全
 - brand_id=1 仅 evelyn 主牌，An MILLE(2)/Rilly emulie(3) 不监控
 - 邮件 + Bark 通知（微信停用，Gmail 不接收）
@@ -16,6 +16,8 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit, parse_qs
+from mycolor_evelyn_anmille_rendered_probe import discover_catalog, scan_rendered_catalog, audit_summary, RenderUnknown
+import asyncio
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from delist_html_evidence import fetch_evidence, evidence_kind
 
@@ -23,6 +25,15 @@ BASE = "https://evelyn.tokyo.jp"
 BRAND = BASE + "/item?brand_id=1"
 LIST_URL = BASE + "/item?brand_id=1&page={page}"
 DETAIL_URL = BASE + "/item/detail/{gid}"
+# Previously verified exact special preorder buyer pages, omitted from current
+# ordinary list. Never guess suffixes for other historical codes.
+KNOWN_LEGACY_URLS = {
+    "EVE-463": BASE+"/item/detail/1_1_EVE-463_90/101?menu_store_id=1",
+    "EVD-1031": BASE+"/item/detail/1_1_EVD-1031_90/14?menu_store_id=1",
+    "EVE-470": BASE+"/item/detail/1_1_EVE-470_90/07?menu_store_id=1",
+    "EVE-462": BASE+"/item/detail/1_1_EVE-462_90/02?menu_store_id=1",
+    "EVC-2170A": BASE+"/item/detail/1_1_EVC-2170A_90/92?menu_store_id=1",
+}
 SMTP_SERVER = "smtp.gmail.com"
 SMTP_USER = os.environ.get("SMTP_USER", "")
 SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
@@ -218,47 +229,36 @@ def fetch_html(url, retries=3, base_delay=4):
             raise
 
 def discover_cards():
-    """翻页收集全部商品卡片（仅 evelyn 主牌）。返回 {hinban: {name,price,detail,color,image}}"""
-    items = {}
-    prev_count = -1
-    for p in range(1, MAX_PAGES + 1):
-        url = LIST_URL.format(page=p) if p > 1 else BRAND
-        h = fetch_html(url)
-        cards = []
-        # 按 goodsTile 区块切分，每个卡片自带 data-ga_ec_goods_id=货号
-        for seg in re.split(r'<li data-index=', h)[1:]:
-            seg = seg[:4000]
-            gidm = re.search(r'data-ga_ec_goods_id="([^"]+)"', seg)
-            brandm = re.search(r'data-ga_ec_goods_brand="([^"]+)"', seg)
-            dm = re.search(r'href="([^"]*?/item/detail/([^/"]+)/([^?"\s]+)[^"]*)"', seg)
-            if not gidm or not dm:
-                continue
-            brand = (brandm.group(1).strip() if brandm else "")
-            # 严格过滤：仅 evelyn 主牌（brand_id=1），排除 An MILLE / Rilly emulie
-            if brand.lower() != "evelyn":
-                continue
-            hinban = gidm.group(1).strip()
-            nm = re.search(r'goodsTile__name__link"[^>]*>([^<]+)<', seg)
-            pm = re.search(r'([\d,]+)円', seg)
-            im = re.search(r'<img src="([^"]+/photo/[^"]+)"', seg)
-            price = int(pm.group(1).replace(",", "")) if pm else 0
-            image = im.group(1) if im else ""
-            if image and image.startswith("/"):
-                image = BASE + image
-            if hinban not in items:
-                items[hinban] = {
-                    "name": htmlmod.unescape(nm.group(1).strip()) if nm else "",
-                    "price": price, "detail": dm.group(2), "color": dm.group(3),
-                    "image": image, "url": dm.group(1),
-                }
-            elif price and not items[hinban]["price"]:
-                items[hinban]["price"] = price
-        logger.info(f"列表页 p={p}: 累计 {len(items)} 品番")
-        if len(items) == prev_count:   # 连续两页无新增 → 到底
-            break
-        prev_count = len(items)
-        time.sleep(PAGE_DELAY)
-    return items
+    return discover_catalog("evelyn",lambda url: fetch_html(url,retries=1))[0]
+
+
+def rendered_evelyn_product(info,parts):
+    """Only actual rendered buyer status. Keep bool stocks for compatibility."""
+    stocks={}; states={}; urls=[]
+    for doc in parts:
+        urls.append(doc["url"])
+        for row in doc["rows"].values():
+            key=f"色{row['color_code']}-{row['size_name']}"
+            st=row["state"]
+            if st not in ("OK","OUT","UPCOMING"):raise RenderUnknown("unknown SKU cannot update")
+            state={"state":st,"opens_at_jst":row["opens_at_jst"],"color":row["color_code"],
+                   "size":row["size_name"],"color_name":row["color_name"]}
+            if key in states and states[key]!=state:raise RenderUnknown("conflicting rendered route SKU")
+            stocks[key]=st in ("OK","UPCOMING");states[key]=state
+    if not stocks:raise RenderUnknown("empty rendered SKU")
+    return {"name":info["name"],"hinban":info["code"],"price":info["price"],"image":info["image"],
+            "stocks":stocks,"rendered_states":states,"official_url":urls[0],"official_urls":urls}
+
+
+def scan_items(items):
+    return asyncio.run(scan_rendered_catalog("evelyn",items,rendered_evelyn_product))
+
+
+def stock_view(p):
+    result={k:("OK" if v is True else "OUT") for k,v in p.get("stocks",{}).items() if type(v) is bool}
+    result.update({k:v["state"] for k,v in p.get("rendered_states",{}).items() if v.get("state") in ("OK","OUT","UPCOMING")})
+    return result
+
 
 def parse_item_stock(h):
     """Official product data used by the browser's item_detail.js."""
@@ -273,64 +273,6 @@ def parse_item_stock(h):
     if not isinstance(obj.get("colors"), list) or not obj["colors"]:
         raise ValueError("empty item_stock colors")
     return obj
-
-def parse_live_stocks(h, detail, fetch=fetch_html):
-    """Read the same Japan-store stock endpoint and sale flags as the official UI.
-    A missing/invalid response is UNKNOWN, never a positive or zero-stock guess.
-    """
-    st = re.search(r"\bvar\s+store_id\s*=\s*['\"](\d+)['\"]", h)
-    if not st or st.group(1) != "1":
-        raise ValueError("not Japanese store 1")
-    if not re.fullmatch(r"1_1_[A-Za-z0-9-]+_\d+", detail):
-        raise ValueError("invalid evelyn detail code")
-    obj = parse_item_stock(h)
-    api = BASE + "/apis/goods/stock.json?" + urlencode(
-        {"detail_disp_manage_code": detail, "store_id": "1"})
-    result = json.loads(fetch(api))
-    if result.get("status") != "success" or not isinstance(result.get("list"), list):
-        raise ValueError("stock API not successful")
-    lookup = {}
-    for row in result["list"]:
-        gid = str(row["goods_id"])
-        store = row.get("goods_store_stocks") or {}
-        v = (store.get("1") or {}).get("1")
-        if not isinstance(v, dict) or "stock" not in v:
-            continue
-        qty = v["stock"]
-        if isinstance(qty, bool) or not re.fullmatch(r"\d+", str(qty)):
-            raise ValueError("invalid real stock")
-        if gid in lookup:
-            raise ValueError("duplicate goods id")
-        lookup[gid] = int(qty)
-    stocks = {}
-    seen_ids = set()
-    for color in obj["colors"]:
-        cc = str(color.get("color_code", "")).strip()
-        if not cc or not isinstance(color.get("sizes"), list) or not color["sizes"]:
-            raise ValueError("invalid color or sizes")
-        for size in color["sizes"]:
-            gid = str(size.get("goods_id", ""))
-            sn = str(size.get("size_name", "")).strip()
-            selling, end = str(size.get("is_selling")), str(size.get("is_selling_end"))
-            if not gid or gid not in lookup or gid in seen_ids or not sn or selling not in ("","0","1") or end not in ("","0","1"):
-                raise ValueError("invalid or missing matched SKU stock/sale flags")
-            seen_ids.add(gid)
-            key = f"色{cc}-{sn}"
-            if key in stocks:
-                raise ValueError("duplicate color-size key")
-            stocks[key] = lookup[gid] > 0 and selling == "1" and end == "1"
-    if not stocks:
-        raise ValueError("empty real stocks")
-    return stocks
-
-def parse_detail(detail):
-    """Parse code and actual online color/size stock, not static placeholder text."""
-    h = fetch_html(DETAIL_URL.format(gid=detail))
-    m = re.search(r'<th>\s*品番\s*</th>\s*<td>([^<]+)</td>', h)
-    hinban = m.group(1).strip() if m else ""
-    if not hinban or not detail.startswith("1_1_" + hinban + "_"):
-        raise ValueError("detail code mismatch")
-    return hinban, parse_live_stocks(h, detail)
 
 def probe_delisted(candidate):
     # Official detail route recorded by a previous successful exact code parse.
@@ -374,6 +316,22 @@ def save_state(state):
         pass
 
 def main():
+    if "--rendered-audit" in sys.argv:
+        items=discover_cards()
+        current,errors=scan_items(items)
+        prev={k:v for k,v in load_state().items() if not k.startswith("_")}
+        audit_summary("evelyn",items,current,errors,prev,stock_view)
+        if errors:raise RuntimeError("Read-only audit incomplete; unknowns retained")
+        for c in sorted(set(prev)-set(items)):
+            old=prev[c];url=old.get("official_url") or KNOWN_LEGACY_URLS.get(c,"")
+            if not url:continue
+            try:
+                verdict=probe_delisted({"code":c,"url":url})
+                if verdict=="DELISTED":print("PUBLIC_EXPLICIT_ABSENT_CANDIDATE",c,flush=True)
+            except Exception as exc:
+                print("UNKNOWN_ABSENCE",c,str(exc),flush=True)
+                if "429" in str(exc) or "403" in str(exc):break
+        return
     if "--test-notify" in sys.argv:
         url = DETAIL_URL.format(gid="1_1_EVE-440_1")
         notify_events([
@@ -404,24 +362,20 @@ def main():
 
     confirmed = confirmed_keys(prev)
     seen.update(confirmed)
-    current = {}
+    try:
+        current,errors=scan_items(items)
+    except Exception:
+        logger.exception("真实购买页整轮失败；保留历史")
+        invalidate_round(prev,save_state)
+        return
+    if any("scan stopped safely" in x or "HTTP 429" in x or "HTTP 403" in x for x in errors.values()) or len(current)<max(10,int(len(items)*.85)) or (product_states and len(items)<len(prev.get("_last_catalog",items))*.75):
+        logger.warning("真实页面或目录覆盖不足；保留旧状态，不发警报")
+        invalidate_round(prev,save_state)
+        return
     events = []
-    for i, (hinban, info) in enumerate(items.items()):
-        try:
-            parsed_code, stocks = parse_detail(info["detail"])
-        except Exception as e:
-            logger.warning("实时库存无法核实，保留旧状态: %s (%s)", hinban, e)
-            time.sleep(DETAIL_DELAY); continue
-        if parsed_code != hinban or not stocks:
-            # 详情页无库存字段，跳过该品番，避免误判卖空
-            logger.warning(f"无库存字段，跳过: {hinban} {info['name']}")
-            time.sleep(DETAIL_DELAY); continue
-        url = info["url"]
-        cur = {"name": info["name"], "hinban": hinban,
-               "price": info["price"], "image": info["image"], "stocks": stocks,
-               "official_url": DETAIL_URL.format(gid=info["detail"])}
-        current[hinban] = cur
-
+    for hinban,cur in current.items():
+        info=items[hinban]; stocks=cur["stocks"]
+        url=cur["official_url"]
         prev_info = prev.get(hinban, {})
         prev_stocks = prev_info.get("stocks", {}) if isinstance(prev_info, dict) else {}
 
@@ -436,7 +390,11 @@ def main():
         # 卖空/补货
         if not is_baseline and prev_stocks:
             for sn, available in stocks.items():
-                was = False if hinban in confirmed else prev_stocks.get(sn, True)
+                if sn not in prev_stocks:
+                    # New exact SKU on existing product, always notify so missing SKU can be created.
+                    events.append({"type": "NEW", "product_name": info["name"], "code": hinban, "sku": sn, "url": url, "image": info["image"]})
+                    continue
+                was = False if hinban in confirmed else prev_stocks[sn]
                 if available and not was:
                     events.append({"type": "RESTOCK", "product_name": info["name"], "code": hinban, "sku": sn, "url": url, "image": info["image"]})
                     logger.info(f"📦 补货: {info['name']} - {sn}")
@@ -458,18 +416,22 @@ def main():
                     if discount >= 2:
                         events.append({"type": "SALE", "product_name": info["name"], "code": hinban, "sku": "全色", "url": url, "image": info["image"], "new_price": new_price, "discount": f"{discount}%", "compare_txt": f"¥{old_price:,} →"})
                         logger.info(f"📉 折扣: {info['name']} ¥{old_price:,}→¥{new_price:,}")
-        time.sleep(DETAIL_DELAY)
 
     logger.info(f"本轮扫描完成: {len(current)} 个商品, {len(events)} 个变化")
 
     # 兜底：保留未扫到的旧状态
     final_state = {k: v for k, v in prev.items() if k.startswith("_")}
     for gid, cur in current.items():
-        final_state[gid] = cur
+        # Missing historical individual SKU is not proof of sellout.
+        old=product_states.get(gid,{})
+        final_state[gid]=dict(cur,stocks={**old.get("stocks",{}),**cur["stocks"]},
+             rendered_states={**old.get("rendered_states",{}),**cur["rendered_states"]},
+             official_urls=sorted(set(old.get("official_urls",[])+cur["official_urls"])))
     for gid, old in prev.items():
         if not gid.startswith("_") and gid not in current and isinstance(old, dict) and old.get("stocks"):
             final_state[gid] = old
     final_state["_seen"] = sorted(seen)
+    final_state["_last_catalog"] = sorted(items)
     if not is_baseline:
         candidates = {}
         unresolved = []
@@ -479,13 +441,15 @@ def main():
             stocks = old.get("stocks", {})
             if not any(value is True for value in stocks.values()):
                 continue
-            url = old.get("official_url", "")
+            url = old.get("official_url") or KNOWN_LEGACY_URLS.get(code,"")
             # Legacy states retained only the code, not the detail locator.
             # Never reconstruct suffixes: earlier code EVE-398 redirected from _1 to _2.
             if (urlsplit(url).hostname != urlsplit(BASE).hostname or
                     not urlsplit(url).path.startswith("/item/detail/")):
                 unresolved.append(code)
                 continue
+            if not old.get("official_url") and code in KNOWN_LEGACY_URLS:
+                final_state[code]=dict(old,official_url=url)
             candidates[code] = {"code": code, "name": old.get("name", code),
                                 "url": url, "skus": list(stocks)}
         if unresolved:
@@ -504,6 +468,8 @@ def main():
         if not cur:
             waiting.append(e); continue
         typ = e["type"]; sk = e.get("sku")
+        if typ in ("SOLD_OUT","RESTOCK","NEW") and sk not in cur["stocks"]:
+            waiting.append(e); continue
         if typ == "SOLD_OUT" and cur["stocks"].get(sk) is not False:
             continue
         if typ == "RESTOCK" and cur["stocks"].get(sk) is not True:

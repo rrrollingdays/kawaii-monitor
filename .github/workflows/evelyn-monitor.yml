@@ -7,11 +7,12 @@ on:
 
 concurrency:
   group: evelyn-monitor
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   monitor:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     permissions:
       contents: write
     steps:
@@ -19,6 +20,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Test rendered buyer safety guards
+        run: python mycolor_evelyn_anmille_rendered_probe.py
+      - name: Install official browser
+        run: |
+          python -m pip install "playwright==1.55.0"
+          python -m playwright install --with-deps chromium
       - name: Run evelyn monitor
         env:
           SMTP_USER: ${{ secrets.SMTP_USER }}
