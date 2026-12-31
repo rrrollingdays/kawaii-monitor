@@ -29,7 +29,7 @@ jobs:
           import asyncio,json
           from playwright.async_api import async_playwright
           from mycolor_evelyn_anmille_rendered_probe import read_rendered,READ_DOM,RateLimited
-          products=json.loads("[[\"evelyn\",\"EVG-192\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVG-192_1\"],[\"evelyn\",\"EVE-441\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVE-441_1\"],[\"evelyn\",\"EVE-436\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVE-436_1\"],[\"evelyn\",\"EVE-447\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVE-447_1\"],[\"evelyn\",\"EVM-841\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVM-841_1\"],[\"evelyn\",\"EVG-188\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVG-188_1\"],[\"evelyn\",\"EVG-182\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVG-182_1\"],[\"evelyn\",\"EVE-435\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVE-435_1\"],[\"evelyn\",\"EVM-777-1\",\"https://evelyn.tokyo.jp/item/detail/1_1_EVM-777-1_1\"],[\"An MILLE\",\"ANG-098\",\"https://evelyn.tokyo.jp/item/detail/1_2_ANG-098_1?menu_store_id=3\"],[\"An MILLE\",\"ANY-413\",\"https://evelyn.tokyo.jp/item/detail/1_2_ANY-413_1?menu_store_id=3\"],[\"An MILLE\",\"ANH-023\",\"https://evelyn.tokyo.jp/item/detail/1_2_ANH-023_1/02?menu_store_id=3\"]]")
+          products=json.loads("[[\"An MILLE\",\"ANC-1779A\",\"https://evelyn.tokyo.jp/item/detail/1_2_ANC-1779A_1?menu_store_id=3\"]]")
           async def main():
               async with async_playwright() as p:
                   b=await p.chromium.launch(headless=True)
@@ -40,6 +40,7 @@ jobs:
                           try:
                               result=await read_rendered(page,url,brand,code)
                               print("PUBLIC_EXACT_BUYER",json.dumps([brand,code,url,result.get("rows",{})],ensure_ascii=False),flush=True)
+                              print("PUBLIC_BROWN_BUYER_CONTROL",json.dumps([x for x in (await page.evaluate(READ_DOM))["rows"] if x["cc"]=="12" and x["sc"]=="04"],ensure_ascii=False),flush=True)
                           except Exception as exc:
                               print("PUBLIC_EXACT_UNKNOWN",brand,code,repr(exc),flush=True)
                               if isinstance(exc,RateLimited) or "HTTP 403" in str(exc) or "CAPTCHA" in str(exc):raise
