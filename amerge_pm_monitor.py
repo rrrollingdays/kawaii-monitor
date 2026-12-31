@@ -316,18 +316,22 @@ def candidate_styles(previous, current_items):
         if not re.fullmatch(r"\d{12}", code) or not gid.startswith("g" + code):
             continue
         stocks = old.get("stocks", {})
-        if not stocks:
+        # Historical labels locate exact old product rows only; neither old
+        # interface-derived availability nor previous all-sold-out state is
+        # evidence of current buyer availability. Every exact historical item
+        # with real labelled SKU records may need a disappearance review.
+        historical = [sku for sku,value in stocks.items() if sku and type(value) is bool]
+        if not historical:
             continue
         group = groups.setdefault(code, {"code": code, "name": old.get("name", code),
-            "url": DETAIL_URL.format(gid=gid), "urls": [], "skus": [], "was_buyable": False})
+            "url": DETAIL_URL.format(gid=gid), "urls": [], "skus": []})
         group["urls"].append(DETAIL_URL.format(gid=gid))
-        group["skus"].extend(stocks)
-        group["was_buyable"] |= any(v is True for v in stocks.values())
+        group["skus"].extend(historical)
     # Even an unparsed listed sibling protects the whole item against delisting.
     active_codes = {code for code in groups
                     if any(gid.startswith("g" + code) for gid in current_items)}
     return {code: group for code, group in groups.items()
-            if code not in active_codes and group["was_buyable"]}
+            if code not in active_codes and group["skus"]}
 
 
 def load_state():
