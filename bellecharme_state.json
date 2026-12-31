@@ -3422,7 +3422,7 @@
   "1161090130": {
    "name": "【今すぐお届け/2サイズ展開】Ribbon Neck Long Onepiece",
    "url": "https://www.palcloset.jp/display/item/1161090130/?b=bellecharme",
-   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2949588_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2950238_1.jpg",
    "skus": {
     "11610901301": {
      "variant": "オフホワイト",
@@ -7334,7 +7334,7 @@
      "variant": "ブラック系その他",
      "size": "M",
      "state": "OK",
-     "stock_hint": "在庫あり シューズ23.5cm 相当",
+     "stock_hint": "残りわずか シューズ23.5cm 相当",
      "price": 10010,
      "shipping": "",
      "opens_at_jst": ""
@@ -8867,26 +8867,8 @@
   "BLC1062409A0002": {
    "name": "【今すぐお届け♡】Lace Chiffon Tiered Onepiece",
    "url": "https://www.palcloset.jp/display/item/BLC1062409A0002/?b=bellecharme",
-   "image": "https://contents.palcloset.jp/static/images/item/360/751199_3085945_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/751199_3085949_1.jpg",
    "skus": {
-    "30160514": {
-     "variant": "アイボリー",
-     "size": "S",
-     "state": "OUT",
-     "stock_hint": "在庫なし レディースS 相当",
-     "price": 12320,
-     "shipping": "",
-     "opens_at_jst": ""
-    },
-    "30160515": {
-     "variant": "アイボリー",
-     "size": "M",
-     "state": "OK",
-     "stock_hint": "残り1点 レディースM 相当",
-     "price": 12320,
-     "shipping": "",
-     "opens_at_jst": ""
-    },
     "30160518": {
      "variant": "ブラック",
      "size": "S",
@@ -8901,6 +8883,24 @@
      "size": "M",
      "state": "OK",
      "stock_hint": "在庫あり レディースM 相当",
+     "price": 12320,
+     "shipping": "",
+     "opens_at_jst": ""
+    },
+    "30160514": {
+     "variant": "アイボリー",
+     "size": "S",
+     "state": "OUT",
+     "stock_hint": "在庫なし レディースS 相当",
+     "price": 12320,
+     "shipping": "",
+     "opens_at_jst": ""
+    },
+    "30160515": {
+     "variant": "アイボリー",
+     "size": "M",
+     "state": "OUT",
+     "stock_hint": "在庫なし レディースM 相当",
      "price": 12320,
      "shipping": "",
      "opens_at_jst": ""
@@ -9111,7 +9111,7 @@
      "variant": "ブラック",
      "size": "F",
      "state": "OK",
-     "stock_hint": "在庫あり",
+     "stock_hint": "残りわずか",
      "price": 10450,
      "shipping": "",
      "opens_at_jst": ""
@@ -9875,20 +9875,20 @@
      "shipping": "",
      "opens_at_jst": ""
     },
+    "30161263": {
+     "variant": "ブラック",
+     "size": "F",
+     "state": "OK",
+     "stock_hint": "残り1点 レディースS, M 相当",
+     "price": 15400,
+     "shipping": "",
+     "opens_at_jst": ""
+    },
     "30161262": {
      "variant": "サックスブルー",
      "size": "F",
      "state": "OK",
      "stock_hint": "在庫あり レディースS, M 相当",
-     "price": 15400,
-     "shipping": "",
-     "opens_at_jst": ""
-    },
-    "30161263": {
-     "variant": "ブラック",
-     "size": "F",
-     "state": "OUT",
-     "stock_hint": "在庫なし レディースS, M 相当",
      "price": 15400,
      "shipping": "",
      "opens_at_jst": ""
@@ -12609,7 +12609,7 @@
   },
   "1161090130": {
    "name": "【今すぐお届け/2サイズ展開】Ribbon Neck Long Onepiece",
-   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2949588_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2950238_1.jpg",
    "url": "https://www.palcloset.jp/display/item/1161090130/?b=bellecharme"
   },
   "1161090120": {
@@ -13454,7 +13454,7 @@
   },
   "BLC1062409A0002": {
    "name": "【今すぐお届け♡】Lace Chiffon Tiered Onepiece",
-   "image": "https://contents.palcloset.jp/static/images/item/360/751199_3085945_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/751199_3085949_1.jpg",
    "url": "https://www.palcloset.jp/display/item/BLC1062409A0002/?b=bellecharme"
   },
   "BLC1062402A0001": {
@@ -13679,14 +13679,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-30T18:40:09.275109+00:00",
+  "observed_at": "2026-12-31T00:06:27.199924+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 3,
+  "event_count": 2,
   "pending_count": 0
  }
 }
