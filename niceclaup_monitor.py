@@ -23,7 +23,7 @@ from email.mime.multipart import MIMEMultipart
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit
-from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser
+from pal_buyer_evidence import read_buyer_page, merge_history, reset_round, ScanBlocked, close_browser, fetch_public_html, parse_catalog_cards
 from html import unescape
 
 # curl_cffi（TLS 指纹伪装）：GitHub Actions 数据中心 IP 被 Palcloset 按 IP+TLS 指纹
@@ -92,42 +92,15 @@ def same_japan_item(requested, final):
             and a.path.startswith("/display/item/") and a.path == b.path)
 
 def fetch_url(url):
-    # 优先 curl_cffi：模拟 Chrome 124 的 TLS/JA3 指纹，防范按客户端指纹的反爬（当前虽是改版误判，保留作纵深防御）
-    if HAS_CURL_CFFI:
-        r = _creq.get(url, impersonate="chrome124", timeout=REQUEST_TIMEOUT,
-                      headers={"Accept-Language": "ja,en;q=0.9",
-                               "Accept": "text/html,application/xhtml+xml,*/*"})
-        if r.status_code >= 400:
-            # PAL 明确下架页实测返回 404，不能把所有 404 都当成下架。
-            if r.status_code in (404, 410) and same_japan_item(url, str(r.url)) and explicit_unavailable(r.text):
-                return r.text
-            raise HTTPError(url, r.status_code, f"HTTP {r.status_code}", None, None)
-        if explicit_unavailable(r.text) and not same_japan_item(url, str(r.url)):
-            raise ValueError("非原商品详情页，不采用下架提示")
-        return r.text
-    # 兜底：本机无 curl_cffi 时走 urllib
-    req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-        "Accept-Language": "ja,en;q=0.9",
-        "Accept": "text/html,*/*"
-    })
-    try:
-        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            if explicit_unavailable(body) and not same_japan_item(url, resp.geturl()):
-                raise ValueError("非原商品详情页，不采用下架提示")
-            return body
-    except HTTPError as e:
-        if e.code in (404, 410) and same_japan_item(url, e.geturl()):
-            body = e.read().decode("utf-8", errors="replace")
-            if explicit_unavailable(body):
-                return body
-        raise
+    # Normal public official HTML only; no impersonation, stock API or alternate on challenge.
+    return fetch_public_html(url, REQUEST_TIMEOUT)
 
 def fetch_url_with_retry(url, retries=3, base_delay=2):
     for attempt in range(1, retries + 1):
         try:
             return fetch_url(url)
+        except ScanBlocked:
+            raise
         except HTTPError as e:
             if e.code in (429, 503) and attempt < retries:
                 delay = base_delay * (2 ** (attempt - 1))
@@ -165,29 +138,34 @@ def parse_list_page(html):
     return list(goods.values())
 
 def fetch_list_goods():
-    """翻页拉列表页，返回当轮商品集合 {gid: info}。任何一页失败整轮作废"""
-    result = {}
-    for page in range(1, MAX_PAGES + 1):
-        html = fetch_url_with_retry(f"{LIST_URL}&p={page}")
-        page_goods = parse_list_page(html)
-        logger.info(f"列表第 {page} 页: {len(page_goods)} 个商品 (累计 {len(result) + len(page_goods)})")
-        if not page_goods:
-            break
-        for g in page_goods:
-            result[g["url"]] = g
-        if len(page_goods) < 10:
-            break
-        time.sleep(LIST_PAGE_DELAY)
-    # 按 gid 重组
-    out = {}
-    for g in result.values():
-        gid = g["url"].split("/item/")[1].split("/")[0]
-        out[gid] = g
+    def read_catalog(url, max_pages, require_total=True):
+        out={}; cards=0; first_total=None; expected_last=None
+        for page in range(1,max_pages+1):
+            source=fetch_url_with_retry(f"{url}&p={page}")
+            goods, n, total, last=parse_catalog_cards(source,page,"one after another NICE CLAUP")
+            if require_total and total is None:
+                raise ValueError("目录总数缺失")
+            if page==1:
+                first_total=total
+                expected_last=last
+            elif total!=first_total or last!=expected_last:
+                raise ValueError("目录分页/总数发生波动")
+            cards+=n
+            for gid,info in goods.items():
+                out.setdefault(gid,{**info,"url":f"{BASE_URL}/display/item/{gid}/?b={BRAND}"})
+            if page==last:
+                if first_total is not None and cards!=first_total:
+                    raise ValueError("目录卡片数量不完整")
+                return out
+            time.sleep(LIST_PAGE_DELAY)
+        raise ValueError("目录分页上限，不采用残缺结果")
+    out=read_catalog(LIST_URL,MAX_PAGES)
     return out
 
 # ======================== 详情页：库存真相 ========================
 def parse_item_page(html):
-    """
+    """仅保留旧版解析供诊断；生产库存判断绝不调用此函数。
+
     解析商品详情页，返回 {sku_cd: {"variant":颜色, "size":尺码, "state":"OK"/"OUT"}}
     结构：每个颜色一个 cart_pic__desc__color 标记，其后每个尺码一个 <dl id="skuEvent">
     dt 文本形态："FREE/在庫あり"、"M/在庫なし"、可附 deliveryplan（预约出荷）
@@ -560,7 +538,8 @@ def main():
         unavailable_count.pop(gid, None)
         was_delisted = gid in delisted
         delisted.discard(gid)
-        new_prices[gid] = goods_price
+        if goods_price:
+            new_prices[gid] = goods_price
         name = info.get("name", "")
         image = info.get("image", "")
         url = info.get("url", f"{BASE_URL}/display/item/{gid}/")
