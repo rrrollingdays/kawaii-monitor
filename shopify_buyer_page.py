@@ -22,6 +22,24 @@ NOT_FOUND = {"pium": ("404 Error",), "bubbles": ("お探しのページが見つ
              "chalmiere": ("商品が見つかりません", "該当する商品がありません")}
 PRODUCT_PATH = re.compile(r"/products/[^/]+/?$")
 STATUS = {"BUYABLE", "PREORDER", "SOLD_OUT", "UNKNOWN"}
+# Exact historical public buyer routes, independently confirmed live on 2026-12-31.
+# The beauty catalogue is separate from the apparel catalogue; no inventory is pinned.
+PIUM_BEAUTY_ROUTES = {
+    "https://piumofficial.com/products/beauty-1126s065030017": "Melty Bouquet ハンドクリーム×フリルリボンヘアクリップセット",
+    "https://piumofficial.com/products/beauty-1126s065030016": "Baby Milk ハンドクリーム×フリルリボンヘアクリップセット",
+    "https://piumofficial.com/products/beauty-1126s065030015": "Bitter Vanilla ハンドクリーム×フリルリボンヘアクリップセット",
+    "https://piumofficial.com/products/beauty-1126s035030011": "Melty Bouquet SET BOX",
+    "https://piumofficial.com/products/beauty-1126s035030012": "Baby Milk SET BOX",
+    "https://piumofficial.com/products/beauty-1126s035030010": "Bitter Vanilla SET BOX",
+    "https://piumofficial.com/products/beauty-1126s033860006": "Melty Bouquet ハンドクリーム",
+    "https://piumofficial.com/products/beauty-1126s033860005": "Baby Milk ハンドクリーム",
+    "https://piumofficial.com/products/beauty-1126s033860004": "Bitter Vanilla ハンドクリーム",
+    "https://piumofficial.com/products/beauty-1126s034420003": "Melty Bouquet Perfume",
+    "https://piumofficial.com/products/beauty-1126s034420002": "Baby Milk Perfume",
+    "https://piumofficial.com/products/beauty-1126s034420001": "Bitter Vanilla Perfume",
+}
+PIUM_BEAUTY_LABEL = "その他 / Free"
+PIUM_ENABLED_RESERVATION = re.compile(r"^予約注文$")
 BUY_LABEL = re.compile(r"^(?:ADD TO BAG|ADD TO CART|カートに入れる|予約する|予約購入する|受注生産\s*受付中)$", re.I)
 SOON_LABEL = re.compile(r"^(?:COMING SOON|販売開始前|販売開始通知|販売開始通知メール|予約受付前)$", re.I)
 SOLD_LABEL = re.compile(r"(?:\bSOLD\s*OUT\b|完売しました|在庫なし|在庫切れ|販売終了|再入荷リクエスト|再入荷通知|入荷メール)", re.I)
@@ -54,6 +72,7 @@ ROWS_JS = r"""
       // Image alt and the visible row title must agree, not a cross-color image.
       const label=match && parts[0]===norm(match[1]) && parts[1]?.replace(/\s*\/$/,'')===norm(match[2]) ? norm(match[1])+' / '+norm(match[2]) : '';
       rows.push({label,id:e.querySelector('input[name="id"]')?.value||'',text:text(title),
+                 singleTitle:parts[0]||'',singleAlt:norm(img?.alt),
                  actions:controls(e,'button,a.BIS_trigger,span.button--comingsoon')});
     });
     document.querySelectorAll('[id^="ProductInfo-"]').forEach(e=>{if(vis(e)) dateScopes.push(e.innerText.slice(0,3500));});
@@ -141,7 +160,8 @@ def classify_row(row, date):
     text = str(row.get("text") or "")
     actions=row.get("actions") or []
     labels=[str(a.get("label") or "").strip() for a in actions]
-    buy = any(bool(a.get("enabled")) and BUY_LABEL.fullmatch(str(a.get("label") or "").strip()) for a in actions)
+    reservation = any(bool(a.get("enabled")) and PIUM_ENABLED_RESERVATION.fullmatch(str(a.get("label") or "").strip()) for a in actions)
+    buy = reservation or any(bool(a.get("enabled")) and BUY_LABEL.fullmatch(str(a.get("label") or "").strip()) for a in actions)
     soon = any(SOON_LABEL.fullmatch(label) for label in labels)
     if date and "お気に入り受付中" in text and any(
         a.get("enabled") is False and matches_visible_launch_button(str(a.get("label") or "").strip(),date)
@@ -153,7 +173,7 @@ def classify_row(row, date):
         # Some templates show hidden Sold Out markup while coming soon; rendered conflicts stay unknown.
         return "PREORDER" if date and not buy and not sold else "UNKNOWN"
     if buy and not sold:
-        return "BUYABLE"
+        return "PREORDER" if reservation else "BUYABLE"
     if sold and not buy:
         return "SOLD_OUT"
     return "UNKNOWN"
@@ -211,6 +231,25 @@ def exact_route(brand,url,final):
         return False
     return unquote(a.path).rstrip('/')==unquote(b.path).rstrip('/') and a.query==b.query
 
+def normalize_pium_beauty_snapshot(snapshot, url):
+    """Permit a sole rendered Free row only on the exact confirmed historical route.
+    Do not infer a size or colour from hidden stock or API variant metadata.
+    """
+    expected_title=PIUM_BEAUTY_ROUTES.get(url)
+    if not expected_title or normalize(snapshot.get("heading"))!=normalize(expected_title):
+        return False
+    rows=snapshot.get("rows", [])
+    if len(rows)!=1:
+        return False
+    r=rows[0]
+    if (not re.fullmatch(r"\d+",str(r.get("id") or ""))
+            or normalize(r.get("singleTitle")).rstrip(" /")!="free"
+            or normalize(r.get("singleAlt"))!="free"):
+        return False
+    r["label"]=PIUM_BEAUTY_LABEL
+    return True
+
+
 def probe(page, brand, url, expected_labels=None):
     """Open only the exact public buyer page. Darich only opens its selector modal."""
     if excluded_test_route(brand,url):
@@ -260,6 +299,10 @@ def probe(page, brand, url, expected_labels=None):
                 snap["dates"].append(visible_launch_hint)
         if not a.get("heading") or a["heading"]!=b.get("heading") or a["rows"]!=b["rows"] or launch_date(a["dates"],datetime.now(JST))!=launch_date(b["dates"],datetime.now(JST)):
             return Observation(url,"UNKNOWN",{},"unsettled or ambiguous purchase UI")
+        if brand=="pium" and url in PIUM_BEAUTY_ROUTES:
+            if not normalize_pium_beauty_snapshot(b,url):
+                return Observation(url,"UNKNOWN",{},"unconfirmed pinned beauty buyer identity")
+            expected_labels=[PIUM_BEAUTY_LABEL]
         skus=classify_snapshot(b,expected_labels)
         if not skus or all(s=="UNKNOWN" for s in skus.values()):
             return Observation(url,"UNKNOWN",skus,"no confirmed visible purchase control")
@@ -370,6 +413,34 @@ def collect_catalog_targets(brand, products):
         if labels and not excluded_test_route(brand,url):
             targets[url]=labels
     return targets
+
+
+def pium_beauty_targets(catalog):
+    """Put the 12 historical routes into the normal bounded rotation.
+    Keep the genuine catalog separately for the withdrawal guard.
+    """
+    out={url:[PIUM_BEAUTY_LABEL] for url in PIUM_BEAUTY_ROUTES}
+    out.update({u:labels for u,labels in catalog.items() if u not in out})
+    return out
+
+
+def append_pium_beauty_live(products, observations):
+    """A route outside apparel becomes a record only from its actual buyer page."""
+    existing={catalog_url("pium",p.get("handle","")) for p in products}
+    result=list(products)
+    for url in PIUM_BEAUTY_ROUTES:
+        o=observations.get(url)
+        if (url not in existing and o and o.page=="LIVE"
+                and normalize(o.heading)==normalize(PIUM_BEAUTY_ROUTES[url])
+                and o.skus.get(PIUM_BEAUTY_LABEL) in STATUS-{"UNKNOWN"}):
+            result.append({"handle":url.rsplit("/",1)[-1], "title":o.heading,
+                           "variants":[{"title":PIUM_BEAUTY_LABEL}], "_historical_rendered":True})
+    return result
+
+
+def pium_beauty_initial_baseline(url, previous):
+    """Existing historical products are not new products or new SKUs."""
+    return url in PIUM_BEAUTY_ROUTES and not previous.get(url,{}).get("skus")
 
 
 def select_render_targets(brand, previous, catalog, *, max_targets=48):
