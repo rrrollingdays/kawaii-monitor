@@ -361,91 +361,117 @@ def save_state(state):
 
 
 def main():
-    # GRL only process the user's exact already-listed styles. The private
-    # scope MUST be supplied as an Actions secret/environment setting, never
-    # written into a public repo. No inferred catalogue availability.
-    selected={x.lower() for x in re.split(r"[,\s]+",os.environ.get("GRL_TRACKED_STYLES","").strip()) if x}
+    # Original full GRL catalogue remains discovery scope, but catalogue
+    # soldout flags are never stock evidence. Actual buyer routes are rotated
+    # in bounded batches; private seller product lists are not stored in repo.
     prev=load_state()
-    if not selected:
-        logger.error("GRL_TRACKED_STYLES未配置：实际买家库存未知，保留全部旧库存，不发推断通知")
-        return
-    by_style={}
-    for route,info in prev.items():
-        if route.startswith("_") or not isinstance(info,dict):continue
-        style=style_code(route,info)
-        if style in selected:
-            by_style.setdefault(style,[]).append(route)
-    ordered=sorted(selected)
-    cursor=int(prev.get("_buyer_cursor",0))%len(ordered)
-    batch=ordered[cursor:cursor+max(1,min(100,int(os.environ.get("GRL_BUYER_BATCH","30"))))]
-    final=dict(prev)
-    events=[];live=set();restricted=False
-    absent=set(prev.get("_buyer_absent_styles",[]))
+    prev_codes={k:v for k,v in prev.items() if not k.startswith("_") and isinstance(v,dict)}
+    baseline=not prev_codes
+    try:
+        products=discover_products()
+    except Exception:
+        logger.exception("GRL目录读取失败，保留旧库存")
+        invalidate_round(prev,save_state);return
+    if not products:
+        logger.warning("GRL目录为空，保留旧库存")
+        invalidate_round(prev,save_state);return
+    final=dict(prev);events=[];now=datetime.now().isoformat()
+    for route,item in products.items():
+        old=prev_codes.get(route,{})
+        # Preserve last verified inventory; listing status is discovery-only.
+        final[route]={**old,"name":item["name"],"price":item["price"],"image":item["image"]}
+        if not baseline and not old:
+            events.append({"type":"NEW","product_name":item["name"],"code":route,"url":PRODUCT_URL.format(code=route),"image":item["image"],"time":now})
+        op=old.get("price");np=item["price"]
+        if not baseline and op and np and op!=np:
+            rate=round(abs(np/op-1)*100)
+            if rate>=2:
+                events.append({"type":"PRICE_UP" if np>op else "SALE","product_name":item["name"],
+                  "code":route,"url":PRODUCT_URL.format(code=route),"image":item["image"],"time":now,
+                  "new_price":np,"discount":("+" if np>op else "-")+str(rate)+"%",
+                  "compare_txt":f"¥{op:,} →"})
+    routes=sorted(route for route,item in products.items() if style_code(route,item))
+    if not routes:
+        logger.warning("GRL无精确实际商品route，库存未知");return
+    cursor=int(prev.get("_buyer_cursor",0))%len(routes)
+    limit=max(1,min(150,int(os.environ.get("GRL_BUYER_BATCH","100"))))
+    batch=routes[cursor:cursor+limit]
+    live=set();restricted=False
+    absent=set(prev.get("_buyer_absent_routes",[]))
     try:
         with PublicChrome() as chrome:
-            for style in batch:
-                routes=by_style.get(style,[])
-                if len(routes)!=1:
-                    logger.warning("GRL精确原商品route不唯一/缺失：%s",style);continue
-                route=routes[0];old=prev[route]
-                try:
-                    obs=grl_observe(chrome,style,route)
+            for route in batch:
+                item=final[route];style=style_code(route,item)
+                if not style:continue
+                try:obs=grl_observe(chrome,style,route)
                 except AccessRestricted:
                     restricted=True;logger.warning("GRL官网访问限制，停止本轮库存读取");break
                 except Exception as exc:
-                    logger.warning("GRL实际购买控件读取未知: %s %s",style,exc);continue
+                    logger.warning("GRL购买控件读取未知: %s %s",style,exc);continue
                 if not obs.get("rows"):
-                    if obs.get("page_status")==404:
-                        absent.add(style)
-                    logger.warning("GRL实际买家页无可核规格：%s",style);continue
-                live.add(style);absent.discard(style)
-                data=dict(old)
+                    if obs.get("page_status")==404: absent.add(route)
+                    logger.warning("GRL实际买家页无可核规格: %s",style);continue
+                live.add(style);absent.discard(route)
+                old=prev_codes.get(route,{})
                 old_skus=dict(old.get("buyer_skus",{}));new_skus=dict(old_skus)
                 for colour,size,status,_ in obs["rows"]:
-                    if status not in (BUYABLE,PREORDER,SOLD_OUT):
-                        continue
-                    label=colour+" / "+size
-                    sold=status==SOLD_OUT
+                    if status not in (BUYABLE,PREORDER,SOLD_OUT):continue
+                    label=colour+" / "+size;sold=status==SOLD_OUT
                     before=old_skus.get(label)
-                    if type(before) is bool and before!=sold:
-                        events.append({"type":"SOLD_OUT" if sold else "RESTOCK","product_name":old.get("name",style),
+                    if not baseline and type(before) is bool and before!=sold:
+                        events.append({"type":"SOLD_OUT" if sold else "RESTOCK","product_name":item["name"],
                                        "code":style,"sku":label,"url":PRODUCT_URL.format(code=route),
-                                       "image":old.get("image",""),"time":datetime.now().isoformat()})
+                                       "image":item["image"],"time":now})
                     new_skus[label]=sold
-                data["buyer_skus"]=new_skus
-                status=whole_product_status(row[2] for row in obs["rows"])
-                if status in (BUYABLE,SOLD_OUT):
-                    before=old.get("soldout")
-                    now=int(status==SOLD_OUT)
-                    if type(before) is int and before in (0,1) and before!=now and not any(e["code"]==style for e in events):
-                        events.append({"type":"SOLD_OUT" if now else "RESTOCK","product_name":old.get("name",style),
+                item["buyer_skus"]=new_skus
+                whole=whole_product_status(row[2] for row in obs["rows"])
+                if whole in (BUYABLE,SOLD_OUT):
+                    before=old.get("soldout");now_sold=int(whole==SOLD_OUT)
+                    if not baseline and type(before) is int and before in (0,1) and before!=now_sold and not any(e.get("sku") and e.get("code")==style for e in events):
+                        events.append({"type":"SOLD_OUT" if now_sold else "RESTOCK","product_name":item["name"],
                                        "code":style,"url":PRODUCT_URL.format(code=route),
-                                       "image":old.get("image",""),"time":datetime.now().isoformat()})
-                    data["soldout"]=now
-                final[route]=data
+                                       "image":item["image"],"time":now})
+                    item["soldout"]=now_sold
                 time.sleep(.75)
     except Exception as exc:
         restricted=True;logger.warning("GRL实际买家读取无法启动/继续，未知不动: %s",exc)
-    final["_buyer_cursor"]=(cursor+len(batch))%len(ordered) if not restricted else cursor
-    final["_buyer_absent_styles"]=sorted(absent)
-    candidates={}
-    if not restricted:
-        for style in absent & selected:
-            routes=by_style.get(style,[])
-            if len(routes)!=1:continue
-            route=routes[0];old=prev[route]
+    final["_buyer_cursor"]=(cursor+len(batch))%len(routes) if not restricted else cursor
+    final["_buyer_absent_routes"]=sorted(absent)
+    if not baseline and CATALOG_COMPLETE and not restricted:
+        catalogue_styles={style_code(route,item) for route,item in products.items()}-{""}
+        all_candidates=candidate_styles(prev_codes,products)
+        previous_live=set(prev.get("_grl_delist_catalog",[]))
+        recent=(set(prev.get("_grl_delist_recent",[]))|(previous_live-catalogue_styles))-catalogue_styles
+        final["_grl_delist_catalog"]=sorted(catalogue_styles)
+        final["_grl_delist_recent"]=sorted(recent)
+        candidates={style:all_candidates[style] for style in recent if style in all_candidates}
+        rows=prev.get("_delist",{}).get("records",{})
+        legacy=sorted(k for k in all_candidates if k not in recent and not(rows.get(k,{}).get("confirmed") and not rows.get(k,{}).get("pending")))
+        old_cursor=prev.get("_grl_delist_legacy_cursor","")
+        ongoing=[k for k in legacy if rows.get(k,{}).get("streak") or rows.get(k,{}).get("pending")]
+        if legacy and len(candidates)<12:
+            key=ongoing[0] if ongoing else next((k for k in legacy if k>old_cursor),legacy[0])
+            candidates[key]=all_candidates[key]
+            final["_grl_delist_legacy_cursor"]=key
+        # Even if stale catalogue still lists an item, its exact buyer route
+        # may be missing. Three explicit public error rounds remain required.
+        for route in absent:
+            old=final.get(route,{});style=style_code(route,old)
+            if not style or style in live:continue
             labels=list(old.get("buyer_skus",{})) or ["历史原商品页ID:"+route+"；颜色尺码待核"]
-            candidates[style]={"code":style,"name":old.get("name",style),
-                               "url":PRODUCT_URL.format(code=route),"urls":[PRODUCT_URL.format(code=route)],"skus":labels}
+            candidates.setdefault(style,{"code":style,"name":old.get("name",style),"url":PRODUCT_URL.format(code=route),
+               "urls":[PRODUCT_URL.format(code=route)],"skus":labels})
         reconcile_delists(prev,final,live_keys=live,candidates=candidates,probe=probe_delisted,
                           send_email=send_email,brand="GRL",logger=logger,max_probes=12)
+    elif baseline and CATALOG_COMPLETE:
+        final["_grl_delist_catalog"]=sorted({style_code(route,item) for route,item in products.items()}-{""})
     else:
         invalidate_round(final,lambda st:final.update(st))
-    final["_event_outbox"]=list(prev.get("_event_outbox",[]))+events
+    final["_event_outbox"]=list(prev.get("_event_outbox",[]))+([] if baseline else events)
     save_state(final)
     flush_buyer_outbox(final)
-    logger.info("GRL实际买家页：目标%s，本轮%s，确认可读款%s，未知/失败未动，事件%s",
-                len(ordered),len(batch),len(live),len(events))
+    logger.info("GRL原目录范围%s，本轮实际买家款%s，确认可读%s，未知保留，事件%s",
+                len(routes),len(batch),len(live),len(events))
 
 
 if __name__ == "__main__":
