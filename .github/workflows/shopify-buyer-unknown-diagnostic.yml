@@ -1,0 +1,66 @@
+name: Isolated storefront UNKNOWN diagnostics
+on:
+  push:
+    branches:
+      - audit/shopify-buyer-unknown-20261231
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install normal browser
+        run: |
+          python -m pip install playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Inspect public purchase controls without ordering
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, re
+          from playwright.sync_api import sync_playwright
+          from shopify_buyer_page import ROWS_JS
+          targets=[
+            ("darich","https://www.darich.shop/products/112711001"),
+            ("darich","https://www.darich.shop/products/112714005"),
+            ("darich","https://www.darich.shop/products/111111124"),
+            ("chalmiere","https://shop.axesfemme.com/Chalmiere-Sweet+Berry%e6%9f%84%e3%82%b8%e3%83%a3%e3%83%b3%e3%83%91%e3%83%bc%e3%82%b9%e3%82%ab%e3%83%bc%e3%83%88%e3%80%90%e5%8f%97%e6%b3%a8%e7%94%9f%e7%94%a3%e3%80%91/brandproduct/chalmiere/0/LD341X40C/?cat=&swrd="),
+            ("chalmiere","https://shop.axesfemme.com/Chalmiere-Sweet+Berry%e6%9f%84%e3%83%af%e3%83%b3%e3%83%94%e3%83%bc%e3%82%b9%e3%80%90%e5%8f%97%e6%b3%a8%e7%94%9f%e7%94%a3%e3%80%91/brandproduct/chalmiere/0/LD351X15C/?cat=&swrd=")
+          ]
+          pattern=re.compile(r"販売|発売|受付|予約|受注|完売|在庫|入荷|COMING|SOLD|\d{1,2}/\d{1,2}|\d{1,2}月\d{1,2}日|\d{1,2}[:：]\d{2}",re.I)
+          with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True)
+            context=browser.new_context(locale="ja-JP",timezone_id="Asia/Tokyo")
+            page=context.new_page()
+            stopped=set()
+            for brand,url in targets:
+              if brand in stopped: continue
+              try:
+                response=page.goto(url,wait_until="domcontentloaded",timeout=25000)
+                status=response.status if response else None
+                print("PAGE",brand,url,status,page.url,page.title(),flush=True)
+                if status in (401,403,429,503):
+                  stopped.add(brand);continue
+                page.wait_for_timeout(1800)
+                trigger=page.locator("button.js-open-buy-buttons-variant:visible")
+                if brand=="darich":
+                  print("TRIGGER",trigger.count(),[x.inner_text() for x in trigger.all()],flush=True)
+                  if trigger.count()==1 and trigger.is_enabled():
+                    trigger.click(timeout=5000)
+                    page.wait_for_timeout(1800)
+                snap=page.evaluate(ROWS_JS,brand)
+                lines=[l.strip() for l in snap["body"].splitlines() if pattern.search(l.strip())]
+                print("VISIBLE",json.dumps(lines[:45],ensure_ascii=False),flush=True)
+                print("ROWS",json.dumps(snap["rows"],ensure_ascii=False),flush=True)
+                print("DATES",json.dumps([x for x in snap["dates"] if pattern.search(x)],ensure_ascii=False),flush=True)
+              except Exception as exc:
+                print("DIAG UNKNOWN",type(exc).__name__,str(exc)[:200],flush=True)
+            browser.close()
+          PY
+      - name: Verify no tracked file modified
+        run: git diff --exit-code
