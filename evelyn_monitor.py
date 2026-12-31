@@ -312,6 +312,7 @@ def main():
         current,errors=scan_items(items)
         prev={k:v for k,v in load_state().items() if not k.startswith("_")}
         audit_summary("evelyn",items,current,errors,prev,stock_view)
+        if errors:raise RuntimeError("Read-only audit incomplete; unknowns retained")
         for c in sorted(set(prev)-set(items)):
             old=prev[c];url=old.get("official_url","")
             if not url:continue
@@ -321,7 +322,6 @@ def main():
             except Exception as exc:
                 print("UNKNOWN_ABSENCE",c,str(exc),flush=True)
                 if "429" in str(exc) or "403" in str(exc):break
-        if errors:raise RuntimeError("Read-only audit incomplete; unknowns retained")
         return
     if "--test-notify" in sys.argv:
         url = DETAIL_URL.format(gid="1_1_EVE-440_1")
@@ -359,7 +359,7 @@ def main():
         logger.exception("真实购买页整轮失败；保留历史")
         invalidate_round(prev,save_state)
         return
-    if len(current)<max(10,int(len(items)*.85)) or (product_states and len(items)<len(prev.get("_last_catalog",items))*.75):
+    if any("scan stopped safely" in x or "HTTP 429" in x or "HTTP 403" in x for x in errors.values()) or len(current)<max(10,int(len(items)*.85)) or (product_states and len(items)<len(prev.get("_last_catalog",items))*.75):
         logger.warning("真实页面或目录覆盖不足；保留旧状态，不发警报")
         invalidate_round(prev,save_state)
         return
