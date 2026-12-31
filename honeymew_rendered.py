@@ -101,7 +101,7 @@ async def select_control(page, control_id):
     # Only an existing exact color/size input may be selected.
     if not CONTROL_ID.fullmatch(control_id or ""):
         raise ValueError("unexpected selector")
-    await page.locator(f'[id="{control_id}"]').check(timeout=5000)
+    await page.locator(f'label[for="{control_id}"]').click(timeout=5000)
 
 async def snapshot(page):
     return await page.evaluate(SNAPSHOT)
@@ -214,10 +214,12 @@ async def inspect(page, root, spec, halted):
                             d=await wait_state(page,spec["code"],colorid=c["id"],sizeid=size["id"])
                             size=next(x for x in d["sizes"] if x["id"]==size["id"])
                             c=next(x for x in d["colors"] if x["id"]==c["id"] and x["checked"])
-                        except Exception:
+                        except Exception as exc:
+                            LOG.warning("Size selection unconfirmed: %s", type(exc).__name__)
                             continue
                     out["rows"][label]=classify(d,c,size)
-            except Exception:
+            except Exception as exc:
+                LOG.warning("Color selection unconfirmed: %s", type(exc).__name__)
                 # A partial or ambiguous color never overwrites its previous
                 # stock. Recover the next color only from fresh rendered data.
                 try:
