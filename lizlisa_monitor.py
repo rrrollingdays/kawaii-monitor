@@ -20,6 +20,7 @@ from html import unescape
 from html.parser import HTMLParser
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from delist_html_evidence import fetch_evidence, evidence_kind
+from liz_purchase_page import parse_liz_purchase_page
 
 CATEGORY_URLS = [
     "https://www.tokyokawaiilife.jp/fs/lizlisaadmin/c/all-items",
@@ -52,11 +53,13 @@ def resolve_recipients():
 SERVERCHAN_KEY = os.environ.get("SERVERCHAN_KEY", "")
 ENABLE_WECHAT = False     # 微信推送总开关（当前停用，改为 True 恢复）
 BARK_URL = os.environ.get("BARK_URL", "").rstrip("/")
-MAX_WORKERS = 5         # 并发抓取数（调低防限流）
+MAX_WORKERS = 1         # 并发抓取数（调低防限流）
 MAX_PER_RUN = 100       # 每轮最多扫描的商品数（分批防限流）
 REQUEST_TIMEOUT = 15
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 STATE_FILE = os.environ.get("STATE_FILE", "/tmp/monitor_state.json")
+DISCOVERY_COMPLETE = False
+ACCESS_RESTRICTED = False
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 logger = logging.getLogger("monitor")
@@ -131,24 +134,28 @@ def send_bark(title, desp):
         logger.error(f"Bark 推送失败: {e}")
     return False
 
+EVENT_SENDERS = {"NEW": "_notify_new", "SALE": "_notify_sale", "PRICE_UP": "_notify_priceup",
+                 "SOLD_OUT": "_notify_soldout", "RESTOCK": "_notify_restock"}
+
 def notify_events(events):
-    if not events:
-        return
-    soldout_events = [e for e in events if e["type"] == "SOLD_OUT"]
-    restock_events = [e for e in events if e["type"] == "RESTOCK"]
-    new_events = [e for e in events if e["type"] == "NEW"]
-    sale_events = [e for e in events if e["type"] == "SALE"]
-    priceup_events = [e for e in events if e["type"] == "PRICE_UP"]
-    if new_events:
-        _notify_new(new_events)
-    if sale_events:
-        _notify_sale(sale_events)
-    if priceup_events:
-        _notify_priceup(priceup_events)
-    if soldout_events:
-        _notify_soldout(soldout_events)
-    if restock_events:
-        _notify_restock(restock_events)
+    """Return successful event classes; a class is acknowledged only by SMTP."""
+    sent = set()
+    for kind, handler in EVENT_SENDERS.items():
+        batch = [e for e in events if e.get("type") == kind]
+        if batch:
+            try:
+                if globals()[handler](batch) is True:
+                    sent.add(kind)
+            except Exception:
+                logger.exception("通知失败：%s", kind)
+    return sent
+
+def flush_outbox(state):
+    queued = state.get("_event_outbox", [])
+    if queued:
+        sent = notify_events(queued)
+        state["_event_outbox"] = [e for e in queued if e.get("type") not in sent]
+        save_state(state)
 
 def _notify_sale(events):
     if len(events) == 1:
@@ -169,9 +176,11 @@ def _notify_sale(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_priceup(events):
     if len(events) == 1:
@@ -192,9 +201,11 @@ def _notify_priceup(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_soldout(events):
     if len(events) == 1:
@@ -215,9 +226,11 @@ def _notify_soldout(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_restock(events):
     if len(events) == 1:
@@ -238,9 +251,11 @@ def _notify_restock(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 
 def _notify_new(events):
     if len(events) == 1:
@@ -261,83 +276,17 @@ def _notify_new(events):
         if e.get("image"):
             desp += f"<img src=\"{e['image']}\" width=\"220\"><br>\n"
         desp += "\n"
-    send_email(subject, body)
-    send_wechat(title, desp)
-    send_bark(title, desp)
+    sent = send_email(subject, body)
+    if sent:
+        send_wechat(title, desp)
+        send_bark(title, desp)
+    return sent
 # ======================== 抓取与解析 ========================
-class PurchaseControls(HTMLParser):
-    """Recognise Japanese FutureShop per-variant controls, not gallery or page buttons."""
-
-    def __init__(self, number):
-        super().__init__()
-        self.number = number
-        self.buy = set()
-        self.unavailable = set()
-
-    def handle_starttag(self, tag, attributes):
-        attrs = dict(attributes)
-        style = attrs.get("style") or ""
-        if ("hidden" in attrs or "disabled" in attrs or attrs.get("aria-hidden") == "true"
-                or re.search(r"\b(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", style, re.I)):
-            return
-        if tag == "input" and attrs.get("type", "").lower() == "image":
-            variant = re.fullmatch(r"varno_(\d+_\d+)", attrs.get("name", ""))
-            src = urlsplit(attrs.get("src", "")).path.rsplit("/", 1)[-1]
-            if variant and src == "AdditionalImageInCartButton.gif" and attrs.get("alt") == "カートに入れる":
-                if attrs.get("aria-disabled") == "true":
-                    self.unavailable.add(variant[1])
-                else:
-                    self.buy.add(variant[1])
-        elif tag == "a":
-            link = urlsplit(attrs.get("href", ""))
-            query = parse_qs(link.query)
-            variant = query.get("variation", [""])[0]
-            if (link.path.endswith("/ArrivalInformationEntry.html")
-                    and query.get("goods") == [self.number]
-                    and re.fullmatch(r"\d+_\d+", variant)):
-                self.unavailable.add(variant)
-
-
-def cell_text(markup):
-    return unescape(re.sub(r"<[^>]+>", "", markup)).strip()
-
-
 def parse_purchase_rows(html, number):
-    table = re.search(
-        r'<table\b[^>]*class=["\'][^"\']*\bFS2_additional_image_tableVariation_table\b[^"\']*["\'][^>]*>(.*?)</table\s*>',
-        html, re.IGNORECASE | re.DOTALL,
-    )
-    if not table or not re.fullmatch(r"\d+-\d+-\d+", number):
-        return []
-    size = ""
-    rows = {}
-    for match in re.finditer(r"<tr\b[^>]*>(.*?)</tr\s*>", table[1], re.IGNORECASE | re.DOTALL):
-        row = match[1]
-        heading = re.search(r"<th\b[^>]*>(.*?)</th\s*>", row, re.IGNORECASE | re.DOTALL)
-        if heading and cell_text(heading[1]):
-            size = cell_text(heading[1])
-        cells = re.findall(r"<td\b[^>]*>(.*?)</td\s*>", row, re.IGNORECASE | re.DOTALL)
-        if not cells or not size:
-            continue
-        colour = cell_text(cells[0])
-        sold_label = r"\bSOLD\s*OUT\b|売り切れ|在庫切れ|在庫なし|売切れ"
-        colour = re.sub(r"\s*[/／]?\s*(?:" + sold_label + r").*$", "", colour, flags=re.IGNORECASE).strip()
-        if not colour:
-            continue
-        controls = PurchaseControls(number)
-        controls.feed("".join(cells[1:]))
-        unavailable = bool(controls.unavailable or re.search(
-            sold_label, " ".join(cell_text(cell) for cell in cells), re.IGNORECASE
-        ))
-        # No positive evidence (or conflicting controls) means unknown, not a stock event.
-        variants = controls.buy | controls.unavailable
-        status = (None if len(variants) > 1 or (controls.buy and unavailable)
-                  else False if controls.buy else True if unavailable else None)
-        key = (colour, size)
-        rows[key] = status if key not in rows else None
-    single_free = {size.casefold() for _, size in rows} == {"free"}
-    return [{"name": colour if single_free else f"{colour} / {size}", "colour": colour,
-             "sold_out": status} for (colour, size), status in rows.items()]
+    # Exact server-rendered FutureShop buyer controls were independently
+    # cross-checked against rendered purchase tables: positive, negative,
+    # mixed colors, and explicit reservation periods.
+    return parse_liz_purchase_page(html, number)
 
 
 def parse_product(html):
@@ -372,60 +321,84 @@ def parse_product(html):
     return {"name": name, "number": num, "image": image, "color_images": color_images, "skus": skus, "price_info": price_info}
 
 def fetch_page(url):
+    global ACCESS_RESTRICTED
+    if ACCESS_RESTRICTED:
+        raise RuntimeError("public site access restricted during this round")
     req = Request(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "ja,en;q=0.9"})
-    with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-        raw = resp.read()
     try:
-        return raw.decode("Shift_JIS")
-    except:
-        return raw.decode("utf-8", errors="replace")
+        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            if resp.geturl() != url:
+                raise RuntimeError("unexpected product/catalog redirect")
+            raw = resp.read()
+            charset = resp.headers.get_content_charset() or "cp932"
+    except HTTPError as exc:
+        if exc.code in (401, 403, 429):
+            ACCESS_RESTRICTED = True
+        raise
+    # CP932 is the declared Japanese site's encoding, including Windows SJIS
+    # extension characters. Never replace undecodable bytes with mojibake.
+    charset = "cp932" if charset.lower().replace("-", "_") in ("shift_jis", "sjis", "cp932") else charset
+    return raw.decode(charset)
 
-def fetch_page_with_retry(url, retries=4, base_delay=5):
-    """带 429 退避重试的抓取"""
+
+def fetch_page_with_retry(url, retries=2, base_delay=3):
     for attempt in range(1, retries + 1):
         try:
             return fetch_page(url)
-        except HTTPError as e:
-            if e.code == 429 and attempt < retries:
-                delay = base_delay * (2 ** (attempt - 1))
-                logger.warning(f"429 限流，{delay}s 后重试 ({attempt}/{retries}): {url}")
-                time.sleep(delay)
-                continue
+        except HTTPError:
+            # Do not retry an explicit access restriction, or a missing product.
             raise
         except Exception:
-            if attempt < retries:
-                time.sleep(base_delay * (2 ** (attempt - 1)))
-                continue
-            raise
+            if ACCESS_RESTRICTED or attempt >= retries:
+                raise
+            time.sleep(base_delay * attempt)
+
 
 def discover_product_urls():
+    global DISCOVERY_COMPLETE, ACCESS_RESTRICTED
+    ACCESS_RESTRICTED = False
+    DISCOVERY_COMPLETE = False
     product_ids = set()
-    for cat_url in CATEGORY_URLS:
+    for index,cat_url in enumerate(CATEGORY_URLS):
+        category_ids = set()
         page = 1
-        while True:
+        total = None
+        complete = False
+        last_end = 0
+        while not ACCESS_RESTRICTED:
             url = cat_url if page == 1 else f"{cat_url}/1/{page}"
             try:
                 html = fetch_page_with_retry(url)
-                ids = re.findall(r'lizlisaadmin/[a-z_-]+/(\d+-\d+-\d+)', html)
-                if not ids:
+                ids = set(re.findall(r'lizlisaadmin/[a-z_-]+/(\d+-\d+-\d+)', html))
+                pager = re.search(r'(\d+) 件中\s*(\d+)-(\d+) 件表示', html)
+                if not ids or not pager:
                     break
-                before = len(product_ids)
+                expected, start, end = map(int,pager.groups())
+                if (total is not None and total != expected) or start != last_end+1 or end < start or end > expected or len(ids) != end-start+1:
+                    break
+                if category_ids & ids:
+                    break
+                total = expected
+                last_end = end
+                category_ids.update(ids)
                 product_ids.update(ids)
-                if len(product_ids) == before and page > 1:
-                    break
-                pager = re.search(r'(\d+) 件中.*?(\d+)-(\d+) 件表示', html)
-                if pager:
-                    if int(pager.group(3)) >= int(pager.group(1)):
-                        break
-                else:
+                if end == total:
+                    complete = len(category_ids) == total
                     break
                 page += 1
-            except Exception as e:
-                logger.warning(f"抓取分类页失败: {url} → {e}")
+                time.sleep(.5)
+            except Exception as exc:
+                logger.warning("抓取分类页失败: %s → %s", url, exc)
                 break
+        if index == 0:
+            DISCOVERY_COMPLETE = complete
+        if ACCESS_RESTRICTED:
+            DISCOVERY_COMPLETE = False
+            break
     urls = [PRODUCT_URL_TEMPLATE.format(pid) for pid in sorted(product_ids)]
-    logger.info(f"发现 {len(urls)} 个商品")
+    logger.info("发现 %s 个商品, 全部商品分页完整=%s", len(urls), DISCOVERY_COMPLETE)
     return urls
+
 
 # ======================== 状态管理 ========================
 def load_state():
@@ -438,26 +411,44 @@ def load_state():
     return {}
 
 def save_state(state):
-    try:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)
-    except:
-        pass
+    temporary = STATE_FILE + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temporary, STATE_FILE)
 def observed_skus(info):
     return {sku["name"]: sku["sold_out"] for sku in info.get("skus", [])
             if type(sku["sold_out"]) is bool}
 
 
 def merge_observations(previous, current, name):
-    # Version per SKU: old defaults were not real stock evidence. Seed silently
-    # on first reliable observation, and don't overwrite a known value with unknown.
+    # Only newly observed explicit buyer controls may change stock. A historical
+    # boolean can establish that a correction is needed, never current buyability.
+    before = dict(previous.get("skus", {}))
     verified = set(previous.get("purchase_controls_v2", []))
-    before = previous.get("skus", {})
-    changes = [(key, "SOLD_OUT" if value else "RESTOCK") for key, value in current.items()
-               if key in verified and type(before.get(key)) is bool and before[key] != value]
-    updated = {key: before[key] for key in verified if type(before.get(key)) is bool}
-    updated.update(current)
-    return {"name": name, "skus": updated, "purchase_controls_v2": sorted(updated)}, changes
+    verified_v3 = set(previous.get("purchase_controls_v3", []))
+    changes = []
+    def suffix(k):
+        m = re.search(r'\((\d{3})\)(?:\s*/\s*(.+))?$', k)
+        return (m.group(1),m.group(2) or "Free") if m else None
+    for key, value in current.items():
+        if type(value) is not bool:
+            continue
+        if key not in before and suffix(key):
+            aliases = [k for k in before if k not in current and suffix(k)==suffix(key)]
+            new_same = [k for k in current if suffix(k)==suffix(key)]
+            if len(aliases)==1 and len(new_same)==1:
+                old = aliases[0]
+                before[key] = before.pop(old)
+                verified.discard(old); verified_v3.discard(old)
+        old = before.get(key)
+        if type(old) is bool and old != value:
+            changes.append((key,"SOLD_OUT" if value else "RESTOCK"))
+        before[key] = value
+        verified.add(key); verified_v3.add(key)
+    return {"name":name,"skus":before,"purchase_controls_v2":sorted(verified),
+            "purchase_controls_v3":sorted(verified_v3)},changes
 
 
 # ======================== 主逻辑 ========================
@@ -472,9 +463,15 @@ def check_product(url):
         return url, None
 
 def probe_delisted(candidate):
+    global ACCESS_RESTRICTED
+    if ACCESS_RESTRICTED:
+        return "UNKNOWN"
     url = candidate["url"]
     status, final, body = fetch_evidence(url, {"User-Agent": USER_AGENT,
         "Accept-Language": "ja,en;q=0.9"})
+    if status in (401, 403, 429):
+        ACCESS_RESTRICTED = True
+        return "UNKNOWN"
     return evidence_kind("lizlisa", url, status, final, body)
 
 
@@ -491,7 +488,10 @@ def main():
     product_urls = discover_product_urls()
     if not product_urls:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
-        invalidate_round(load_state(), save_state)
+        failed_state = load_state()
+        invalidate_round(failed_state, lambda st: failed_state.update(st))
+        save_state(failed_state)
+        flush_outbox(failed_state)
         return
 
     # 分批扫描：每轮只扫一部分，从上次停下的位置继续
@@ -534,13 +534,14 @@ def main():
                 if not info or not info.get("skus"):
                     continue
                 cur = observed_skus(info)
-                if cur:
-                    live_keys.add(url)
+                if not cur:
+                    continue
+                live_keys.add(url)
                 new_state[url], _ = merge_observations({}, cur, info["name"])
                 new_prices[url] = info.get("price_info", {})
                 seen_urls.add(url)
                 # 上新通知
-                first = info["skus"][0]
+                first = next(sku for sku in info["skus"] if sku["name"] in cur)
                 first_sku = first["name"]
                 color_images = info.get("color_images", {})
                 sku_image = color_images.get(first["colour"], "") or info.get("image", "")
@@ -611,21 +612,9 @@ def main():
 
     logger.info(f"本轮扫描完成: {len(new_state)} 个商品, {len(events)} 个变化")
 
-    # 如果还没完整记录所有商品的 SKU 状态，只推上新，不推卖空/补货（避免重建时刷屏）
-    is_rebuilding = products_with_skus < len(all_urls)
-    if is_rebuilding:
-        logger.info(f"状态重建中，本轮不推送卖空/补货（已有 SKU 状态 {products_with_skus}/{len(all_urls)} 个商品）")
-        new_events = [e for e in events if e["type"] == "NEW" or
-                      (e["type"] == "RESTOCK" and e["url"] in confirmed)]
-        if new_events:
-            notify_events(new_events)
-        else:
-            logger.info("本轮无变化")
-    else:
-        if events:
-            notify_events(events)
-        else:
-            logger.info("本轮无变化")
+    # merge_observations already only emits transitions backed by verified
+    # historical SKU states. Do not suppress and then save them in a rebuild.
+    # The durable queue is written before the ordinary email is attempted.
 
     # 合并旧状态：保留未扫描商品的 SKU 数据，只更新本轮扫过的
     final_state = dict(prev)
@@ -637,9 +626,8 @@ def main():
     merged_prices = dict(prev.get("_prices", {}))
     merged_prices.update(new_prices)
     final_state["_prices"] = merged_prices
-    if products_with_skus:
+    if products_with_skus and DISCOVERY_COMPLETE and not ACCESS_RESTRICTED:
         candidates = {}
-        unresolved = []
         listed = set(all_urls)
         for url, old in prev.items():
             if url.startswith("_") or url in listed or not isinstance(old, dict):
@@ -649,20 +637,27 @@ def main():
                 continue
             stocks = old.get("skus", {})
             verified = set(old.get("purchase_controls_v2", []))
-            if not any(stocks.get(sku) is False for sku in verified):
-                # Old defaults cannot establish historical buyability.
-                if not verified and any(v is False for v in stocks.values()):
-                    unresolved.append(code)
+            # Legacy snapshots are only candidate locators/labels, NOT proof of
+            # availability. A real exact public 404 + official marker still has
+            # to be observed in three separate healthy rounds by delist_guard.
+            if verified:
+                possible = any(stocks.get(sku) is False for sku in verified)
+                historical = [sku for sku in stocks if sku in verified]
+            else:
+                possible = any(type(value) is bool for value in stocks.values())
+                historical = [sku for sku in stocks if type(stocks[sku]) is bool]
+            if not possible or not historical:
                 continue
             candidates[url] = {"code": code, "name": old.get("name", code),
-                               "url": url, "skus": [sku for sku in stocks if sku in verified]}
-        if unresolved:
-            logger.info("LIZ 历史旧控制未证明可购买，未纳入自动下架，待库存复核: %s",
-                        ", ".join(sorted(unresolved)))
+                               "url": url, "skus": historical}
         reconcile_delists(prev, final_state, live_keys=live_keys, candidates=candidates,
                           probe=probe_delisted, send_email=send_email,
                           brand="lizlisa", logger=logger)
+    elif not DISCOVERY_COMPLETE or ACCESS_RESTRICTED:
+        invalidate_round(final_state, lambda reset_state: final_state.update(reset_state))
+    final_state["_event_outbox"] = list(prev.get("_event_outbox", [])) + events
     save_state(final_state)
+    flush_outbox(final_state)
     logger.info(f"状态已保存（下一轮从第 {next_cursor} 个开始，已记录 {len(seen_urls)} 个商品）")
 
 if __name__ == "__main__":
