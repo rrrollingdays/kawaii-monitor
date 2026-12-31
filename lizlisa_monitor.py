@@ -641,8 +641,11 @@ def main():
             # availability. A real exact public 404 + official marker still has
             # to be observed in three separate healthy rounds by delist_guard.
             if verified:
-                possible = any(stocks.get(sku) is False for sku in verified)
-                historical = [sku for sku in stocks if sku in verified]
+                # Even historically all-sold-out rows need a whole-item
+                # disappearance alert: seller state may have missed an old
+                # notification. Candidate identity is not stock evidence.
+                historical = [sku for sku in stocks if sku in verified and type(stocks[sku]) is bool]
+                possible = bool(historical)
             else:
                 possible = any(type(value) is bool for value in stocks.values())
                 historical = [sku for sku in stocks if type(stocks[sku]) is bool]
