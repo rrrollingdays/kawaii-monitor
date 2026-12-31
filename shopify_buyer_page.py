@@ -484,7 +484,27 @@ def select_render_targets(brand, previous, catalog, *, max_targets=48):
     retry_recent=[u for u in recent if attempts.get(u,0)>last_verified.get(u,0)]
     priority=list(dict.fromkeys([*fresh,*retry_recent,*recent]))
     rotation=sorted(targets,key=lambda u:(attempts.get(u,0),u))
-    order=list(dict.fromkeys([*urgent[:max_targets//3],*priority[:max_targets//3],*rotation]))
+    head=list(dict.fromkeys([*urgent[:max_targets//3],*priority[:max_targets//3]]))
+    risk=[]
+    if brand=="darich":
+        # Scheduling only: old public state is NOT present-day stock evidence.
+        # Keep at least half of remaining slots for the original fair rotation.
+        # A Shopify image asset version timestamp is a recency hint only, not a
+        # product release date. Missing/invalid hints fall behind valid ones.
+        def historical_risk_key(url):
+            code=urlsplit(url).path.rstrip("/").rsplit("/",1)[-1]
+            record=previous.get(code,{})
+            skus=record.get("skus",{})
+            positive=any(v is True for v in skus.values())
+            m=re.search(r"[?&]v=(\d{10})(?:&|$)",str(record.get("image","")))
+            recency=int(m.group(1)) if m else 0
+            return (attempts.get(url,0),not positive,-recency,url)
+        head_set=set(head)
+        candidates=[u for u in rotation if u in old and u not in head_set
+                    and u not in last_verified]
+        candidates.sort(key=historical_risk_key)
+        risk=candidates[:max(0,(max_targets-len(head))//2)]
+    order=list(dict.fromkeys([*head,*risk,*rotation]))
     selected=[]
     if brand in ("pium","bubbles"):
         # Keep aliases together, otherwise a fixed batch boundary can prevent ever
