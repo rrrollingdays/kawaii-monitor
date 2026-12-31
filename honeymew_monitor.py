@@ -254,23 +254,62 @@ def exact_product_record(rid):
     return "UNKNOWN", {}
 
 
+def public_root_unavailable(rid):
+    """Confirm only MyColor's exact, official customer-facing missing-product page.
+
+    The old productclass API can retain a valid 200 record after the customer
+    page is withdrawn.  Both a precise title and the rendered sold-out banner
+    are required; generic errors, redirects, throttling, and incomplete markup
+    are UNKNOWN.  A full healthy catalog with no matching style is required
+    by the caller's delist_candidates gate.
+    """
+    if not isinstance(rid, str) or not ROOT_UUID.fullmatch(rid):
+        return "UNKNOWN"
+    url = f"{BASE_URL}/item/{rid.lower()}"
+    req = Request(url, headers={"User-Agent": USER_AGENT,
+                               "Accept": "text/html,application/xhtml+xml",
+                               "Accept-Language": "ja,en;q=0.9",
+                               "Referer": BASE_URL + "/category_all"})
+    try:
+        with urlopen(req, timeout=REQUEST_TIMEOUT) as response:
+            actual, expected = urlsplit(response.geturl()), urlsplit(url)
+            if (response.status != 200 or actual.scheme != expected.scheme
+                    or actual.netloc != expected.netloc or actual.path != expected.path):
+                return "UNKNOWN"
+            page = response.read().decode("utf-8", errors="replace")
+    except (OSError, ValueError, AttributeError):
+        return "UNKNOWN"
+    title = re.search(r"<title\b[^>]*>(.*?)</title>", page, re.I | re.S)
+    if not title:
+        return "UNKNOWN"
+    message = title.group(1).strip().split("|", 1)[0].strip()
+    if message != "指定の商品が見つかりません":
+        return "UNKNOWN"
+    # Require the official missing-item image in actual markup, not a JS
+    # bundle reference or generic site-level error title.
+    if not re.search(r"<img\b[^>]*\bbanner-item-soldout\.[0-9a-f]+\.jpg", page, re.I):
+        return "UNKNOWN"
+    return "DELISTED"
+
+
 def probe_delist(candidate):
     """Every known root link for the same real style must explicitly be gone."""
     roots = candidate["roots"]
-    # One style may be reissued under a different root; never infer whole-style
-    # deletion from a single color record, or from unchecked sibling roots.
     if not roots or len(roots) > 4:
         return "UNKNOWN"
     for rid in roots:
         result, product = exact_product_record(rid)
         if result == "LIVE":
-            if str(product.get("product_number") or "").strip().upper() == candidate["code"]:
-                return "LIVE"
-            return "UNKNOWN"
-        if result != "DELISTED":
+            if str(product.get("product_number") or "").strip().upper() != candidate["code"]:
+                return "UNKNOWN"
+            # A historical API record is not proof of a purchasable page.
+            # Only explicit exact-route public withdrawal counts; if the
+            # customer page is normal/ambiguous, preserve the existing SKU.
+            if public_root_unavailable(rid) != "DELISTED":
+                return "UNKNOWN"
+        elif result != "DELISTED":
             return "UNKNOWN"
     return "DELISTED"
-
 
 def delist_candidates(state, present_codes, present_ids):
     groups = {}
@@ -681,7 +720,7 @@ def main():
         candidates = delist_candidates(final_state, present_codes, present_ids)
         reconcile_delists(prev, final_state, live_keys=live_codes, candidates=candidates,
                           probe=probe_delist, send_email=send_email, brand="honeymew",
-                          logger=logger, max_probes=3)
+                          logger=logger, max_probes=12)
         # A confirmed entire-style withdrawal invalidated every old color's stock.
         # When one color returns, keep other exact historical SKUs but make their
         # next appearance a restock, even after the style tombstone is cleared.
