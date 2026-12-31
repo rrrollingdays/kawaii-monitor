@@ -18,7 +18,8 @@ from shopify_delist import confirmed_keys, is_catalog_complete, product_code, re
 from delist_guard import invalidate_round
 from shopify_buyer_page import (catalog_url, collect_catalog_targets, monitor_render_round,
     append_live_history, confirmed_skus, confirmed_rendered_delists,
-    reconcile_rendered_delists, notify_new_skus, notification_key, deliver_verified_pending, cli as buyer_cli)
+    reconcile_rendered_delists, notify_new_skus, notification_key, deliver_verified_pending, cli as buyer_cli,
+    pium_beauty_targets, append_pium_beauty_live, pium_beauty_initial_baseline)
 from urllib.parse import urlencode, unquote
 
 # ======================== 配置 ========================
@@ -386,9 +387,10 @@ def main():
         products = []
         _delist_catalog_complete = False
     targets = collect_catalog_targets("pium", products)
-    observations, schedule = monitor_render_round("pium", prev, targets)
+    observations, schedule = monitor_render_round("pium", prev, pium_beauty_targets(targets))
     logger.info("真实买家页本轮验证 %d 个目标；其余保留旧库存，不宣称全量", len(observations))
     products = append_live_history("pium", products, prev, observations)
+    products = append_pium_beauty_live(products, observations)
     confirmed = confirmed_rendered_delists(prev)
 
     # 上新检测：维护一个独立的"已见过商品"集合
@@ -453,12 +455,13 @@ def main():
         product_number = re.sub(r'-copy$|-1$|-2$', '', raw_handle)
 
         recovered = product_code(url, True) in confirmed
-        is_new = url not in seen_urls and not recovered
+        historical_baseline = pium_beauty_initial_baseline(url, prev)
+        is_new = url not in seen_urls and not recovered and not historical_baseline
         if cur or first_run:
             seen_urls.add(url)
 
         # 首轮建基线：只记录状态，不做事件检测
-        if first_run:
+        if first_run or historical_baseline:
             continue
 
         if is_new and cur:
