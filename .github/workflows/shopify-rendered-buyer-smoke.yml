@@ -1,0 +1,31 @@
+name: Isolated rendered Shopify buyer smoke
+on:
+  push:
+    branches:
+      - audit/shopify-rendered-buyer-20261231
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install supported browser
+        run: |
+          python -m pip install playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Isolated regression
+        run: python -m unittest -v test_shopify_buyer_page.py
+      - name: Render real public product pages
+        run: |
+          python shopify_buyer_page.py pium https://piumofficial.com/products/1026a110621302 https://piumofficial.com/products/1026a090401238 https://piumofficial.com/products/1025s020610692
+          python shopify_buyer_page.py bubbles https://bubblesclothing.jp/products/bs72468 https://bubblesclothing.jp/products/bs72302
+          python shopify_buyer_page.py andmary https://andmary.co.jp/products/am2224 https://andmary.co.jp/products/am2172
+          python shopify_buyer_page.py darich https://www.darich.shop/products/612633002 https://www.darich.shop/products/112634040
+          python shopify_buyer_page.py chalmiere 'https://shop.axesfemme.com/Chalmiere-%e3%82%ad%e3%83%a9%e3%82%ad%e3%83%a9%e3%83%aa%e3%83%9c%e3%83%b3%e3%82%b0/brandproduct/chalmiere/0/BL645X04C/?cat=&swrd='
+      - name: No state changed
+        run: git diff --exit-code
