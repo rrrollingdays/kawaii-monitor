@@ -9,6 +9,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timezone, timedelta
 import json
 import re
+import time
 from urllib.parse import urlsplit, unquote
 import unicodedata
 
@@ -65,8 +66,12 @@ ROWS_JS = r"""
       rows.push({label:color+' / '+size,id:e.dataset.variantId||e.querySelector('button[data-id]')?.dataset.id||e.querySelector('input[name="id"]')?.value||'',
                  text:text(e),actions:controls(e,'.variant-action button, .variant-action a, .variant-action-comingsoon button')});
     });
-    document.querySelectorAll('time').forEach(e=>{if(vis(e)) dateScopes.push(e.parentElement.innerText.slice(0,300));});
-    document.querySelectorAll('[class*="metafield-date_time"]').forEach(e=>{if(vis(e)) dateScopes.push(e.parentElement.innerText.slice(0,300));});
+    document.querySelectorAll('time,[class*="metafield-date_time"]').forEach(e=>{
+      if(!vis(e)) return;
+      // ANDMARY's visibly rendered prefix comes from CSS ::before, not innerText.
+      const before=getComputedStyle(e,'::before').content.replace(/^["']|["']$/g,'');
+      dateScopes.push((before==='販売開始日時'?before+' '+e.innerText:e.parentElement.innerText).slice(0,300));
+    });
   } else if (brand==='darich') {
     document.querySelectorAll('.product-variants .variant-row[data-variant-id]').forEach(e=>{
       if(!vis(e)) return;
@@ -80,7 +85,7 @@ ROWS_JS = r"""
     document.querySelectorAll('.cartBox_Right').forEach(e=>{
       if(!vis(e)) return;
       const box=e.closest('.cartBox_flexBox');
-      const colorNode=box?.parentElement?.querySelector('.variationName');
+      const colorNode=box?.closest('.multiVariation__inner')?.querySelector('.variationName');
       const sizeNode=box?.querySelector('._valText');
       const color=text(colorNode),size=text(sizeNode);
       rows.push({label:color&&size?color+' / '+size:'',id:e.querySelector('input[id$="hfVariationId"]')?.value||'',
@@ -88,7 +93,7 @@ ROWS_JS = r"""
     });
     document.querySelectorAll('time').forEach(e=>{if(vis(e)) dateScopes.push(e.parentElement.innerText.slice(0,300));});
   }
-  const heading=[...document.querySelectorAll('h1,h3.productName')].find(vis);
+  const heading=[...document.querySelectorAll(brand==='chalmiere'?'h3.productName':'h1')].find(e=>vis(e)&&text(e));
   return {rows, heading:text(heading), dates:dateScopes, body:document.body.innerText.slice(0,15000), title:document.title};
 }
 """
@@ -211,9 +216,9 @@ def probe(page, brand, url, expected_labels=None):
                       "bubbles":".variant-option:visible","andmary":".variant-option:visible","chalmiere":".cartBox_Right:visible"}[brand]
             page.locator(selector).first.wait_for(timeout=12000)
         # Two independently evaluated rendered snapshots must agree; never interpret transient initial text.
-        page.wait_for_timeout(900)
+        page.wait_for_timeout(1800)
         a=page.evaluate(ROWS_JS,brand)
-        page.wait_for_timeout(900)
+        page.wait_for_timeout(1800)
         b=page.evaluate(ROWS_JS,brand)
         if not a.get("heading") or a["heading"]!=b.get("heading") or a["rows"]!=b["rows"] or launch_date(a["dates"],datetime.now(JST))!=launch_date(b["dates"],datetime.now(JST)):
             return Observation(url,"UNKNOWN",{},"unsettled or ambiguous purchase UI")
@@ -252,24 +257,80 @@ def advance_delist(previous, observations, aliases, *, catalog_complete):
     count=min(3,max(0,int(previous or 0))+1)
     return count,count==3
 
+def advance_delist_record(previous, observations, aliases, *, catalog_complete, round_id):
+    """Prevent rerun of one scan from counting as an additional independent confirmation."""
+    if not isinstance(round_id,str) or not round_id.strip():
+        raise ValueError("distinct round id required")
+    previous=previous or {}
+    if previous.get("round_id")==round_id:
+        return dict(previous),False
+    count,confirmed=advance_delist(previous.get("count",0),observations,aliases,catalog_complete=catalog_complete)
+    return {"count":count,"round_id":round_id},bool(confirmed and previous.get("count",0)<3)
+
+
+def state_targets(brand, state):
+    """Enumerate historical products without using the legacy stock values as evidence."""
+    targets={}
+    if brand=="chalmiere":
+        products=state.get("_japan_online_v1",{}).get("products",{})
+        for code, data in products.items():
+            url=data.get("url")
+            if not url:
+                continue
+            labels={v.get("label"):v.get("buyable") for v in data.get("variants",{}).values()
+                    if v.get("label")}
+            if labels:
+                targets[url]=labels
+    else:
+        for key, data in state.items():
+            if key.startswith("_") or not isinstance(data,dict):
+                continue
+            if brand=="andmary" and ("来店予約" in data.get("name","") or key in {"am010227","am120426"}):
+                continue
+            url=key if brand in {"pium","bubbles"} else f"https://{HOSTS[brand]}/products/{key}"
+            skus=data.get("skus",{})
+            if skus:
+                targets[url]=skus
+    return targets
+
+
 def cli():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("brand",choices=HOSTS)
-    parser.add_argument("url",nargs="+")
+    parser.add_argument("url",nargs="*")
+    parser.add_argument("--state-file",help="Read historical snapshot for exact expected labels; never write it")
+    parser.add_argument("--offset",type=int,default=0,help="Historical target starting index")
+    parser.add_argument("--limit",type=int,default=20,help="Maximum historical targets this run")
     parser.add_argument("--expected",action="append",default=[],help="Exact color / size labels for single URL")
     parser.add_argument("--executable-path",default=None)
     args=parser.parse_args()
     if args.expected and len(args.url)!=1:
         parser.error("--expected supports one exact product URL")
+    if not args.url and not args.state_file:
+        parser.error("provide exact URL(s) or a historical state file")
+    if args.offset<0 or not 1<=args.limit<=100:
+        parser.error("offset must be nonnegative; limit must be between 1 and 100")
+    old={}
+    if args.state_file:
+        with open(args.state_file,encoding="utf-8") as f:
+            old=state_targets(args.brand,json.load(f))
+    urls=args.url or list(old)[args.offset:args.offset+args.limit]
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
         browser=pw.chromium.launch(headless=True,executable_path=args.executable_path)
         context=browser.new_context(locale="ja-JP",timezone_id="Asia/Tokyo")
         page=context.new_page()
         try:
-            for url in args.url:
-                result=probe(page,args.brand,url,args.expected or None)
-                print(json.dumps(asdict(result),ensure_ascii=False),flush=True)
+            for i,url in enumerate(urls):
+                if i: time.sleep(2)
+                expected=args.expected or list(old.get(url,{})) or None
+                result=probe(page,args.brand,url,expected)
+                report=asdict(result)
+                report["desired_reservation"]={sku:(5 if status in ("BUYABLE","PREORDER") else 0)
+                      for sku,status in result.skus.items() if result.page=="LIVE" and status in ("BUYABLE","PREORDER","SOLD_OUT")}
+                if url in old:
+                    report["legacy_discrepancies"]=reconcile_skus(old[url],result,buyable=args.brand not in ("pium","bubbles"))[1]
+                print(json.dumps(report,ensure_ascii=False),flush=True)
                 if "stop brand run" in result.reason:
                     break
         finally:
