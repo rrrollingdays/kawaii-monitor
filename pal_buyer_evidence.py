@@ -74,8 +74,30 @@ def reset_round(state, save):
     save({**clear_variant_absence(state), '_unavailable_count':{}})
 
 def scan_round_id():
-    # A GitHub retry has the same RUN_ID; it cannot constitute another observation.
-    return os.environ.get('GITHUB_RUN_ID') or uuid.uuid4().hex
+    # Workflow RUN_NUMBER increases by one per workflow run, unlike global RUN_ID.
+    # A retry has the same number and ID. A failed/cancelled run may never save
+    # state; the next successful run can still detect that skipped round.
+    identifier=os.environ.get('GITHUB_RUN_ID')
+    number=os.environ.get('GITHUB_RUN_NUMBER','')
+    if identifier:
+        return f"github:{number}:{identifier}" if number.isdigit() and identifier.isdigit() else None
+    return uuid.uuid4().hex
+
+def next_absence_runs(runs, current):
+    if not current:return []
+    if current in runs:return list(runs)
+    def run_number(value):
+        m=re.fullmatch(r'github:(\d+):\d+',value)
+        return int(m.group(1)) if m else None
+    number=run_number(current)
+    prior_numbers=[run_number(r) for r in runs]
+    if runs and number is not None:
+        if any(n is None for n in prior_numbers):return [current]
+        if any(b!=a+1 for a,b in zip(prior_numbers,prior_numbers[1:])):return [current]
+        if number<=prior_numbers[-1]:return list(runs)
+        if number!=prior_numbers[-1]+1:return [current]
+    if number is None and any(n is not None for n in prior_numbers):return [current]
+    return list(runs)+[current]
 
 def option_identity(row):
     def norm(value):
@@ -116,7 +138,7 @@ def reconcile_variant_absence(old, current, prior_counts, round_id, *,
     merged=merge_history(old,current)
     counts={}
     events={}
-    if not catalog_verified or not getattr(current,'absence_complete',False):
+    if not round_id or not catalog_verified or not getattr(current,'absence_complete',False):
         return merged,counts,events
     if not current or ambiguous_variant_identity(old,current) or any(
             row.get('state') not in ('OK','OUT','UPCOMING') for row in current.values()):
@@ -132,8 +154,7 @@ def reconcile_variant_absence(old, current, prior_counts, round_id, *,
         runs=prior.get('runs',[]) if isinstance(prior,dict) else []
         if not isinstance(runs,list) or len(runs)>2 or any(not isinstance(r,str) or not r for r in runs) or len(set(runs))!=len(runs):
             runs=[]
-        runs=list(runs)
-        if round_id not in runs:runs.append(round_id)
+        runs=next_absence_runs(runs,round_id)
         streak=len(runs)
         counts[sid]={'streak':streak,'last_run':round_id,'runs':runs}
         if streak==3:
