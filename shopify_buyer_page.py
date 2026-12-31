@@ -213,6 +213,8 @@ def exact_route(brand,url,final):
 
 def probe(page, brand, url, expected_labels=None):
     """Open only the exact public buyer page. Darich only opens its selector modal."""
+    if excluded_test_route(brand,url):
+        return Observation(url,"UNKNOWN",{},"excluded known catalog test route")
     if brand not in HOSTS or not exact_route(brand,url,url):
         return Observation(url,"UNKNOWN",{},"invalid official host")
     p=urlsplit(url)
@@ -308,6 +310,15 @@ def advance_delist_record(previous, observations, aliases, *, catalog_complete, 
     return {"count":count,"round_id":round_id},bool(confirmed and previous.get("count",0)<3)
 
 
+# This exact Bubbles public route is catalog QA data, not sale merchandise.
+# Keep its old state/receipt for history; never probe or notify it again.
+def excluded_test_route(brand, url):
+    if brand != "bubbles":
+        return False
+    parsed = urlsplit(str(url or ""))
+    return (parsed.scheme == "https" and parsed.hostname == HOSTS[brand]
+            and unquote(parsed.path.rstrip("/")).casefold() == "/products/test_sale確認用")
+
 def state_targets(brand, state):
     """Enumerate historical products without using the legacy stock values as evidence."""
     targets={}
@@ -329,7 +340,7 @@ def state_targets(brand, state):
                 continue
             url=key if brand in {"pium","bubbles"} else f"https://{HOSTS[brand]}/products/{key}"
             skus=data.get("skus",{})
-            if skus:
+            if skus and not excluded_test_route(brand, url):
                 targets[url]=skus
     return targets
 
@@ -355,8 +366,9 @@ def collect_catalog_targets(brand, products):
             label=(v.get("title") or v.get("option1") or "").strip()
             if label:
                 labels.append(label)
-        if labels:
-            targets[catalog_url(brand,handle)]=labels
+        url=catalog_url(brand,handle)
+        if labels and not excluded_test_route(brand,url):
+            targets[url]=labels
     return targets
 
 
@@ -365,6 +377,7 @@ def select_render_targets(brand, previous, catalog, *, max_targets=48):
     Fresh products and prior explicit 404 streaks are prioritized but never erase the rotation.
     """
     old=state_targets(brand,previous)
+    catalog={u:labels for u,labels in catalog.items() if not excluded_test_route(brand,u)}
     targets={url:list(values) for url,values in old.items()}
     for url,labels in catalog.items():
         targets[url]=list(dict.fromkeys([*targets.get(url,[]),*labels]))
@@ -467,7 +480,7 @@ def monitor_render_round(brand, previous, catalog, *, max_targets=48, budget_sec
             finally:
                 context.close()
                 browser.close()
-    total_urls=set(state_targets(brand,previous))|set(catalog)
+    total_urls=set(state_targets(brand,previous))|{u for u in catalog if not excluded_test_route(brand,u)}
     coverage={"total_known_routes":len(total_urls),"attempted":len(observations),
               "live":sum(o.page=="LIVE" for o in observations.values()),
               "delisted":sum(o.page=="DELISTED" for o in observations.values()),
@@ -488,7 +501,7 @@ def append_live_history(brand, products, previous, observations):
     Synthetic records contribute no new price or image; they use existing metadata.
     """
     handles={catalog_url(brand,p.get("handle","")) for p in products if p.get("handle")}
-    out=list(products)
+    out=[p for p in products if not excluded_test_route(brand,catalog_url(brand,p.get("handle","")))]
     for url,labels in state_targets(brand,previous).items():
         if url in handles or url not in observations or observations[url].page!="LIVE":
             continue
@@ -511,7 +524,8 @@ def deliver_verified_pending(previous, final, events, observations, notify, *, b
     official buyer evidence; successful QQ delivery is required before removing an event."""
     pending=dict(previous.get("_buyer_pending",{}))
     for event in events:
-        pending[notification_key(event)]=event
+        if not excluded_test_route(brand,event.get("url")):
+            pending[notification_key(event)]=event
     ready=[]
     pending_new={e.get("url") for e in pending.values() if e.get("type")=="NEW"}
     pending_sku={(e.get("url"),e.get("sku")) for e in pending.values() if e.get("type")=="NEW_SKU"}
@@ -520,6 +534,8 @@ def deliver_verified_pending(previous, final, events, observations, notify, *, b
     for key,e in list(pending.items()):
         kind=e.get("type")
         url=e.get("url","")
+        if excluded_test_route(brand,url):
+            continue  # historical test pending remains unchanged, never delivered
         # Do not allow an unsent same-product NEW/NEW_SKU to be overtaken.
         if kind!="NEW" and url in pending_new:
             continue
@@ -623,7 +639,7 @@ def reconcile_rendered_delists(previous, final, observations, *, brand, catalog_
     # Include exact currently observed live aliases, even if not yet present in history.
     live=set()
     for url,o in observations.items():
-        if o.page=="LIVE":
+        if o.page=="LIVE" and not excluded_test_route(brand,url):
             try: live.add(code_of(url))
             except Exception: pass
     candidates={}
