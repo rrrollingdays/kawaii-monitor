@@ -104,7 +104,10 @@ def decide(row: dict, starts: datetime | None) -> str:
         return "UPCOMING" if starts else "UNKNOWN"
     if restock["visible"] and not restock["disabled"] and restock.get("text") in RESTOCK_TEXT:
         return "OUT"
-    if sold["visible"] and sold["disabled"] and sold.get("text") in SOLDOUT_TEXT:
+    # The site's explicit SOLD OUT marker can be a non-disabled element;
+    # ordinary purchase must already be hidden+disabled and visible stock
+    # must explicitly be OUT. The marker itself need not be a disabled button.
+    if sold["visible"] and sold.get("text") in SOLDOUT_TEXT:
         return "OUT"
     return "UNKNOWN"
 
@@ -193,6 +196,8 @@ def self_test():
     assert opening_date("1月1日(月)0:00より販売開始",now) is None
     for state in ("OK","OUT","UPCOMING"):assert decide(row(state),begins)==state
     assert decide(row("UPCOMING"),None)=="UNKNOWN"
+    c=row("OUT");c["restock"][0]["visible"]=False;c["soldout"][0]["visible"]=True;c["soldout"][0]["disabled"]=False;assert decide(c,None)=="OUT"
+    c["ordinary"][0]["disabled"]=False;assert decide(c,None)=="UNKNOWN"
     c=row("OK");c["restock"][0]["visible"]=True;assert decide(c,None)=="UNKNOWN"
     c=row("OK");c["ordinary"][0]["disabled"]=True;assert decide(c,None)=="UNKNOWN"
     c=row("OK");c["stock"]="Out of stock";assert decide(c,None)=="UNKNOWN"
