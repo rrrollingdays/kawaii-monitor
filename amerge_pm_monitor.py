@@ -18,6 +18,7 @@ from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, urlsplit, parse_qs
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from delist_html_evidence import fetch_evidence, evidence_kind
+from amerge_purchase_page import parse_amerge_purchase_page
 
 BASE = "https://onlinestore.pandm.co.jp"
 BRAND = BASE + "/shop/brand/amerge"
@@ -50,6 +51,7 @@ BASE_HEADERS = {
     "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
 }
 STATE_FILE = os.environ.get("STATE_FILE", "/tmp/amerge_pm_state.json")
+ACCESS_RESTRICTED = False
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 logger = logging.getLogger("monitor")
@@ -145,7 +147,8 @@ def _rows(events, price_col=False):
 
 def notify_events(events):
     if not events:
-        return
+        return set()
+    delivered=set()
     by = {}
     for e in events:
         by.setdefault(e["type"], []).append(e)
@@ -156,53 +159,79 @@ def notify_events(events):
         subject = f"🆕 [amerge] 上新: {ev[0]['product_name']}（货号{ev[0]['code']}）" if len(ev)==1 else f"🆕 [amerge] {len(ev)} 个商品上新"
         title = f"[amerge]上新:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[amerge]{len(ev)}个上新"
         body = f'<html><body><h2 style="color:#e67e22;">🆕 [amerge] 上新通知</h2><table style="border-collapse:collapse;">{_rows(ev)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[amerge] 上新通知")); send_bark(title, _event_desp(ev, "[amerge] 上新通知"))
+        if send_email(subject, body) is True:
+            delivered.add("NEW")
+            send_wechat(title, _event_desp(ev, "[amerge] 上新通知")); send_bark(title, _event_desp(ev, "[amerge] 上新通知"))
     # 补货
     if by.get("RESTOCK"):
         ev = by["RESTOCK"]
         subject = f"📦 [amerge] 补货: {ev[0]['product_name']}（货号{ev[0]['code']}） - {ev[0]['sku']}" if len(ev)==1 else f"📦 [amerge] {len(ev)} 个SKU补货"
         title = f"[amerge]补货:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[amerge]{len(ev)}个SKU补货"
         body = f'<html><body><h2 style="color:#27ae60;">📦 [amerge] 补货通知</h2><table style="border-collapse:collapse;">{_rows(ev)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[amerge] 补货通知")); send_bark(title, _event_desp(ev, "[amerge] 补货通知"))
+        if send_email(subject, body) is True:
+            delivered.add("RESTOCK")
+            send_wechat(title, _event_desp(ev, "[amerge] 补货通知")); send_bark(title, _event_desp(ev, "[amerge] 补货通知"))
     # 卖空
     if by.get("SOLD_OUT"):
         ev = by["SOLD_OUT"]
         subject = f"🚨 [amerge] 卖空: {ev[0]['product_name']}（货号{ev[0]['code']}） - {ev[0]['sku']}" if len(ev)==1 else f"🚨 [amerge] {len(ev)} 个SKU卖空"
         title = f"[amerge]卖空:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[amerge]{len(ev)}个SKU卖空"
         body = f'<html><body><h2 style="color:#e74c3c;">🚨 [amerge] 卖空告警</h2><table style="border-collapse:collapse;">{_rows(ev)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[amerge] 卖空告警")); send_bark(title, _event_desp(ev, "[amerge] 卖空告警"))
+        if send_email(subject, body) is True:
+            delivered.add("SOLD_OUT")
+            send_wechat(title, _event_desp(ev, "[amerge] 卖空告警")); send_bark(title, _event_desp(ev, "[amerge] 卖空告警"))
     # 折扣
     if by.get("SALE"):
         ev = by["SALE"]
         subject = f"📉 [amerge] 折扣: {ev[0]['product_name']}（货号{ev[0]['code']}） -{ev[0]['discount']}" if len(ev)==1 else f"📉 [amerge] {len(ev)} 个商品折扣"
         title = f"[amerge]折扣:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[amerge]{len(ev)}个折扣"
         body = f'<html><body><h2 style="color:#c0392b;">📉 [amerge] 折扣</h2><table style="border-collapse:collapse;">{_rows(ev, price_col=True)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[amerge] 折扣")); send_bark(title, _event_desp(ev, "[amerge] 折扣"))
+        if send_email(subject, body) is True:
+            delivered.add("SALE")
+            send_wechat(title, _event_desp(ev, "[amerge] 折扣")); send_bark(title, _event_desp(ev, "[amerge] 折扣"))
     # 回调
     if by.get("PRICE_UP"):
         ev = by["PRICE_UP"]
         subject = f"📈 [amerge] 回调: {ev[0]['product_name']}（货号{ev[0]['code']}） +{ev[0]['discount']}" if len(ev)==1 else f"📈 [amerge] {len(ev)} 个商品回调"
         title = f"[amerge]回调:{ev[0]['product_name'][:15]}" if len(ev)==1 else f"[amerge]{len(ev)}个回调"
         body = f'<html><body><h2 style="color:#27ae60;">📈 [amerge] 价格回调</h2><table style="border-collapse:collapse;">{_rows(ev, price_col=True)}</table></body></html>'
-        send_email(subject, body); send_wechat(title, _event_desp(ev, "[amerge] 回调")); send_bark(title, _event_desp(ev, "[amerge] 回调"))
+        if send_email(subject, body) is True:
+            delivered.add("PRICE_UP")
+            send_wechat(title, _event_desp(ev, "[amerge] 回调")); send_bark(title, _event_desp(ev, "[amerge] 回调"))
+
+    return delivered
+
+
+def flush_buyer_outbox(state):
+    queue=state.get("_event_outbox",[])
+    if queue:
+        sent=notify_events(queue)
+        state["_event_outbox"]=[e for e in queue if e.get("type") not in sent]
+        save_state(state)
+
 
 # ======================== 抓取与解析 ========================
-def fetch_html(url, retries=3, base_delay=4):
-    for attempt in range(1, retries + 1):
+def fetch_html(url, retries=2, base_delay=4):
+    global ACCESS_RESTRICTED
+    if ACCESS_RESTRICTED:
+        raise RuntimeError("official access restricted this round")
+    for attempt in range(1,retries+1):
         try:
-            req = Request(url, headers=BASE_HEADERS)
-            with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-                return resp.read().decode("utf-8", errors="ignore")
-        except HTTPError as e:
-            if e.code in (429, 500, 502, 503) and attempt < retries:
-                delay = base_delay * (2 ** (attempt - 1))
-                logger.warning(f"HTTP {e.code}，{delay}s 后重试 ({attempt}/{retries}): {url}")
-                time.sleep(delay); continue
-            raise
+            req=Request(url,headers=BASE_HEADERS)
+            with urlopen(req,timeout=REQUEST_TIMEOUT) as resp:
+                if resp.geturl()!=url:
+                    raise RuntimeError("unexpected public page redirect")
+                return resp.read().decode("utf-8",errors="strict")
+        except HTTPError as exc:
+            if exc.code in (401,403,429):
+                ACCESS_RESTRICTED=True
+                raise
+            if exc.code not in (500,502,503) or attempt>=retries:raise
+            time.sleep(base_delay*attempt)
         except Exception:
-            if attempt < retries:
-                time.sleep(base_delay * (2 ** (attempt - 1))); continue
-            raise
+            if attempt>=retries or ACCESS_RESTRICTED:raise
+            time.sleep(base_delay*attempt)
+
 
 def discover_gids():
     """翻页收集全部商品 gID 与列表页信息（名称/变体/价格/图片）"""
@@ -236,27 +265,22 @@ def discover_gids():
     return items
 
 def parse_detail(gid):
-    """解析详情页：品番 + 变体库存状态。返回 (hinban, {变体名: bool有货})"""
-    h = fetch_html(DETAIL_URL.format(gid=gid))
-    # 品番: 品番 : 270650103001
-    m = re.search(r'品番\s*:\s*([0-9A-Za-z\-]+)', h)
-    hinban = m.group(1) if m else ""
-    # 变体库存: <input ... value="在庫あり" id="v_stock_msg_M_GRAY">  或 id在前
-    stocks = {}
-    for mm in re.finditer(r'<input[^>]*id="v_stock_msg_([^"]+)"[^>]*value="([^"]*)"', h):
-        name, val = mm.group(1), mm.group(2)
-        stocks[name] = not ("在庫なし" in val or "完売" in val or "売り切れ" in val)
-    for mm in re.finditer(r'<input[^>]*value="([^"]*)"[^>]*id="v_stock_msg_([^"]+)"', h):
-        val, name = mm.group(1), mm.group(2)
-        if name not in stocks:
-            stocks[name] = not ("在庫なし" in val or "完売" in val or "売り切れ" in val)
-    return hinban, stocks
+    # Exact public Japanese buyer purchase controls only. No v_stock fields.
+    html=fetch_html(DETAIL_URL.format(gid=gid))
+    code,rows=parse_amerge_purchase_page(html,gid)
+    return code,{r["name"]:r["buyable"] for r in rows if type(r["buyable"]) is bool}
+
 
 def probe_delisted(candidate):
+    global ACCESS_RESTRICTED
+    if ACCESS_RESTRICTED:return "UNKNOWN"
     # All historical representative GIDs for the same true item number must
     # explicitly disappear. A single deleted color cannot delist a product.
     for url in candidate["urls"]:
         status, final, body = fetch_evidence(url, BASE_HEADERS)
+        if status in (401,403,429):
+            ACCESS_RESTRICTED=True
+            return "UNKNOWN"
         verdict = evidence_kind("amerge", url, status, final, body)
         if verdict != "DELISTED":
             return "UNKNOWN"
@@ -265,6 +289,9 @@ def probe_delisted(candidate):
     query_url = BASE + "/shop/goods/search.aspx?" + urlencode(
         {"brand": "amerge", "search": "x", "keyword": candidate["code"]})
     status, final, body = fetch_evidence(query_url, BASE_HEADERS)
+    if status in (401,403,429):
+        ACCESS_RESTRICTED=True
+        return "UNKNOWN"
     parsed = urlsplit(final)
     if (status != 200 or parsed.hostname != urlsplit(BASE).hostname
             or parsed.path != "/shop/goods/search.aspx"
@@ -313,13 +340,15 @@ def load_state():
     return {}
 
 def save_state(state):
-    try:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)
-    except:
-        pass
+    tmp=STATE_FILE+".tmp"
+    with open(tmp,"w",encoding="utf-8") as f:
+        json.dump(state,f,ensure_ascii=False);f.flush();os.fsync(f.fileno())
+    os.replace(tmp,STATE_FILE)
+
 
 def main():
+    global ACCESS_RESTRICTED
+    ACCESS_RESTRICTED=False
     if "--test-notify" in sys.argv:
         url = DETAIL_URL.format(gid="g2706501030010902")
         notify_events([
@@ -350,21 +379,30 @@ def main():
 
     confirmed = confirmed_keys(prev)
     recovered_skus = set()
+    stock_events_seen=set()
     current = {}
     events = []
     for i, (gid, info) in enumerate(items.items()):
-        hinban, stocks = parse_detail(gid)
+        if ACCESS_RESTRICTED:break
+        try:
+            hinban, stocks = parse_detail(gid)
+        except Exception as exc:
+            logger.warning("Amerge官方实际购买页读取失败，保留旧状态 %s: %s",gid,exc)
+            if ACCESS_RESTRICTED:break
+            time.sleep(DETAIL_DELAY)
+            continue
         if not stocks or not re.fullmatch(r"\d{12}", hinban) or not gid.startswith("g" + hinban):
             # 详情页无库存字段，跳过该 gID，避免误判卖空
             logger.warning(f"无库存字段，跳过: {gid} {info['name']}")
             time.sleep(DETAIL_DELAY); continue
         url = DETAIL_URL.format(gid=gid)
-        cur = {"name": info["name"], "variation": info["variation"], "hinban": hinban,
-               "price": info["price"], "image": info["image"], "stocks": stocks}
-        current[gid] = cur
-
         prev_info = prev.get(gid, {})
         prev_stocks = prev_info.get("stocks", {}) if isinstance(prev_info, dict) else {}
+        # Unobserved/ambiguous variants retain their prior state.
+        cur = {"name": info["name"], "variation": info["variation"], "hinban": hinban,
+               "price": info["price"], "image": info["image"], "stocks": {**prev_stocks,**stocks},
+               "buyer_verified_skus": sorted(set(prev_info.get("buyer_verified_skus",[]))|set(stocks))}
+        current[gid] = cur
 
         # 上新
         if gid not in seen:
@@ -377,15 +415,18 @@ def main():
         # 卖空/补货
         if not is_baseline and (prev_stocks or hinban in confirmed):
             for sn, available in stocks.items():
-                was = False if hinban in confirmed else prev_stocks.get(sn, True)
+                was = False if hinban in confirmed else prev_stocks.get(sn)
+                if type(was) is not bool:continue
                 if hinban in confirmed:
                     if (hinban, sn) in recovered_skus:
                         continue
                     recovered_skus.add((hinban, sn))
-                if available and not was:
+                if available and not was and (hinban,sn,"RESTOCK") not in stock_events_seen:
+                    stock_events_seen.add((hinban,sn,"RESTOCK"))
                     events.append({"type": "RESTOCK", "product_name": info["name"], "code": hinban, "sku": sn, "url": url, "image": info["image"]})
                     logger.info(f"📦 补货: {info['name']} - {sn}")
-                elif not available and was:
+                elif not available and was and (hinban,sn,"SOLD_OUT") not in stock_events_seen:
+                    stock_events_seen.add((hinban,sn,"SOLD_OUT"))
                     events.append({"type": "SOLD_OUT", "product_name": info["name"], "code": hinban, "sku": sn, "url": url, "image": info["image"]})
                     logger.info(f"🚨 卖空: {info['name']} - {sn}")
 
@@ -415,20 +456,17 @@ def main():
         if not gid.startswith("_") and gid not in current and isinstance(old, dict) and old.get("stocks"):
             final_state[gid] = old
     final_state["_seen"] = sorted(seen)
-    if not is_baseline:
+    if not is_baseline and not ACCESS_RESTRICTED:
         reconcile_delists(prev, final_state,
                           live_keys={info["hinban"] for info in current.values()},
                           candidates=candidate_styles(product_states, items),
                           probe=probe_delisted, send_email=send_email, brand="amerge",
                           logger=logger, max_probes=6)
-    save_state(final_state)
-
-    if is_baseline:
-        logger.info(f"首轮基线建立完成: {len(current)} 个商品已记录，本轮不推送")
-    elif events:
-        notify_events(events)
     else:
-        logger.info("本轮无变化")
+        if ACCESS_RESTRICTED:invalidate_round(final_state,lambda st:final_state.update(st))
+    final_state["_event_outbox"]=list(prev.get("_event_outbox",[]))+([] if is_baseline else events)
+    save_state(final_state)
+    flush_buyer_outbox(final_state)
     logger.info(f"状态已保存（共 {len(final_state)-1} 个商品，已见 {len(seen)} 个）")
 
 if __name__ == "__main__":
