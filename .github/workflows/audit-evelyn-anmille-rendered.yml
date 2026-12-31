@@ -1,4 +1,4 @@
-name: Public buyer stock read-only comprehensive audit
+name: Read only official public color image fingerprints
 on:
   push:
     branches:
@@ -7,76 +7,33 @@ on:
       - '.github/workflows/audit-evelyn-anmille-rendered.yml'
 permissions:
   contents: read
-concurrency:
-  group: public-buyer-stock-audit-20261231
-  cancel-in-progress: false
 jobs:
-  mycolor-sisters:
+  public-images:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install official browser
-        run: |
-          python -m pip install "playwright==1.55.0"
-          python -m playwright install --with-deps chromium
-      - name: Read only actual official buyer controls for both sister brands sequentially
+      - run: python -m pip install Pillow==11.3.0
+      - name: Read official public NJS0005 image fingerprints only
         run: |
           python - <<'PY'
-          import json
-          import evelyn_monitor as e
-          import anmille_monitor as a
-          from collections import Counter
-          for brand in ("evelyn","anmille"):
-              if brand=="evelyn":
-                  catalog=e.discover_cards()
-                  current,errors=e.scan_items(catalog)
-              else:
-                  catalog,cards=a.discover(lambda url:a.fetch_html(url,retries=1))
-                  current,errors=a.scan_items(catalog)
-              for c,p in current.items():
-                  if brand=="evelyn":
-                      rows=[[k,x["color_name"],x["size"],x["state"],x.get("opens_at_jst","")] for k,x in p["rendered_states"].items()]
-                      url=p["official_url"]
-                  else:
-                      rows=[[k,x["label"],x["size"],x["state"],x.get("opens_at_jst","")] for k,x in p["skus"].items()]
-                      url=p["url"]
-                  print("PUBLIC_BUYER_STATE",json.dumps([brand,c,url,rows],ensure_ascii=False,separators=(",",":")),flush=True)
-              print("PUBLIC_BUYER_COVERAGE",json.dumps([brand,len(catalog),len(current),errors],ensure_ascii=False),flush=True)
-              if any("HTTP 429" in str(x) or "HTTP 403" in str(x) or "CAPTCHA" in str(x) or "scan stopped safely" in str(x) for x in errors.values()):
-                  raise RuntimeError("official access limited; no further sibling scan")
-          PY
-  honey-public:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install official browser
-        run: |
-          python -m pip install playwright==1.62.0
-          python -m playwright install chromium --with-deps
-      - name: Read only HoneymeW actual official buyer controls
-        run: |
-          python - <<'PY'
-          import honeymew_monitor as h
-          import json
-          products=h.fetch_all_products()
-          previous=json.load(open("honeymew_state.json",encoding="utf-8"))
-          specs=h.make_render_specs(products,previous)
-          result=h.scan_rendered(specs,workers=4,budget=690)
-          for root,v in result.items():
-              print("HONEY_PUBLIC_BUYER_STATE",json.dumps([root,v.get("code"),v.get("page_state"),v.get("rows",{})],ensure_ascii=False,separators=(",",":")),flush=True)
-          print("HONEY_PUBLIC_COVERAGE",json.dumps([len(specs),len(result)],ensure_ascii=False),flush=True)
+          import urllib.request,urllib.error,json,io,time
+          from PIL import Image,ImageOps
+          urls=json.loads("[[\"ピンク\",\"https://static.mycolor.jp/img/post/b192aa7b-b06f-4799-8e5a-e9dda101f24c/38abdb13b383ad73b9f73ec39b1f5c05.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/7b541287-301c-4c3a-9563-bdb79ffdf7c0/93f18955d1142c81e7d40d9a16af62a2.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/55760a4c-03c0-43e5-b68f-fb2948a0464f/6443d662bb345ce4cb8c0350cb32ef65.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/90c40b89-1da4-4c23-9537-62a97b4c4a23/eff565b9057ca14c10f155cc1060da74.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/9b93b6e3-ca86-45b4-8c0d-167e7f50e2d8/2747e10e98b9d53817e29ee19d72304d.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/bafae9d8-9418-49a3-8ad6-05947d23dc82/046ee4fa8a9c66f39952530122bed5fe.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/de2a3ee9-b9a5-4f1f-8d24-ba6838b5701e/3cfb65e21cb506272ed0ff0edf99e427.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/77673556-c6b5-4e25-b368-90f92468850c/db3fd5ed935c9206f1268d875fdd0464.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/601c82dd-ccf7-41f2-bb54-e2f3f1ffd357/54ef65ecee6aa62e0ab2a1e2249688fa.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/e6574180-d29e-4c32-82ae-61fd22bccaef/05ebf78773f8937bf2aac8560cd4fc29.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/45fc30e3-cf5f-4a7f-80ce-3524bc1e7940/7a2abd50984e8eaff9c7adc4398faddd.jpg\"],[\"ピンク\",\"https://static.mycolor.jp/img/post/a3718a88-7816-47a6-9ad3-275764ff9756/225dca5dcec62ad3504cb47ac97bbc1a.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/a12f6ca8-1ca9-4b1b-b5da-b1dfbf87a7e9/a1723478157c7895954a6a12c1f0688c.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/e78f48a4-f209-423d-a952-b0c3623e5b22/c193dd0fecb6b3e202b1ce0fdaf14097.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/5c1126b5-84cb-4aaa-a068-441e6dd6c7e7/6443d662bb345ce4cb8c0350cb32ef65.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/60ac5b48-2bd5-48f8-b9d9-b4f63f8c8e78/ebf9eb4040a4226adcedff5a3cabfcd4.jpg\"],[\"ブラック\",\"https://static.mycolor.jp/img/post/6c5e02ed-d5b6-4f3e-b088-9925e488b5a9/66c19a98adef53788d027cb1551cb924.jpg\"]]")
+          def hash_i(im):
+              im=im.convert("L").resize((17,16),Image.Resampling.LANCZOS)
+              a=list(im.getdata())
+              return hex(int("".join("1" if a[r*17+c]>a[r*17+c+1] else "0" for r in range(16) for c in range(16)),2))[2:].zfill(64)
+          for color,url in urls:
+              try:
+                  with urllib.request.urlopen(url,timeout=15) as r:
+                      img=ImageOps.exif_transpose(Image.open(io.BytesIO(r.read()))).convert("RGB")
+                  print("PUBLIC_COLOR_IMAGE_HASH",json.dumps([color,url,img.size,hash_i(img),hash_i(img.crop((0,0,img.width,round(img.height*.8))))],ensure_ascii=False),flush=True)
+                  time.sleep(.5)
+              except urllib.error.HTTPError as e:
+                  print("PUBLIC_IMAGE_UNKNOWN",color,url,e.code,flush=True)
+                  if e.code in (403,429):raise
+              except Exception as e:print("PUBLIC_IMAGE_UNKNOWN",color,url,type(e).__name__,flush=True)
           PY
