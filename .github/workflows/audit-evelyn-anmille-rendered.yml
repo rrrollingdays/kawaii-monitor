@@ -1,0 +1,33 @@
+name: Evelyn AN MILLE rendered buyer read-only smoke audit
+on:
+  push:
+    branches:
+      - 'audit/evelyn-anmille-rendered-20261231'
+    paths:
+      - 'mycolor_evelyn_anmille_rendered_probe.py'
+      - '.github/workflows/audit-evelyn-anmille-rendered.yml'
+permissions:
+  contents: read
+concurrency:
+  group: audit-evelyn-anmille-rendered-20261231
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/audit/evelyn-anmille-rendered-20261231'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate synthetic safety fixtures
+        run: python mycolor_evelyn_anmille_rendered_probe.py
+      - name: Install official browser for isolated smoke test
+        run: |
+          python -m pip install "playwright==1.55.0"
+          python -m playwright install --with-deps chromium
+      - name: Read actual rendered public Japanese buyer controls
+        run: python mycolor_evelyn_anmille_rendered_probe.py --smoke
