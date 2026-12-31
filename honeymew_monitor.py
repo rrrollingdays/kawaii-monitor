@@ -395,11 +395,14 @@ def rendered_delist_probe(candidate, rendered):
     roots=candidate["roots"]
     if not roots or len(roots)>4:
         return "UNKNOWN"
-    for root in roots:
-        row=rendered.get(root,{})
-        if row.get("code")!=candidate["code"] or row.get("page_state")!="DELISTED":
-            return "UNKNOWN"
-    return "DELISTED"
+    observed=[rendered.get(root,{}) for root in roots]
+    if any(row.get("code")==candidate["code"] and row.get("page_state")=="LIVE"
+           for row in observed):
+        return "LIVE"
+    if all(row.get("code")==candidate["code"] and row.get("page_state")=="DELISTED"
+           for row in observed):
+        return "DELISTED"
+    return "UNKNOWN"
 
 def confirmed_stock(info, evidence):
     """Explicit official upcoming is reservable per shop policy; UNKNOWN is never a stock change."""
