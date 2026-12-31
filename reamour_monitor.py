@@ -255,11 +255,22 @@ def main(argv=None):
     p=argparse.ArgumentParser(__doc__)
     p.add_argument("--live",action="store_true")
     p.add_argument("--state",default="reamour_state.json")
+    p.add_argument("--probe-only",help="One exact archived public handle; dry-run current DOM preflight, no catalog/state/notifications")
     p.add_argument("--limit",type=int,choices=range(1,MAX_PAGES+1),default=MAX_PAGES)
     args=p.parse_args(argv)
     if args.live and os.environ.get("REAMOUR_RENDERED_RELEASE")!="1":
         raise SystemExit("Live disabled until current official rendered controls pass independent verification")
     seed=json.loads(SEED.read_text())
+    if args.probe_only:
+        if args.live or args.probe_only not in seed:raise SystemExit("probe-only requires one exact archived public handle and no --live")
+        from playwright.sync_api import sync_playwright
+        info=seed[args.probe_only]
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True)
+            context=browser.new_context(locale="ja-JP",timezone_id="Asia/Tokyo")
+            try:result=probe(context.new_page(),info)
+            finally:context.close();browser.close()
+        print(json.dumps({"handle":args.probe_only,"url":info["url"],**result,"dry_run":True},ensure_ascii=False));return
     path=Path(args.state)
     state=json.loads(path.read_text()) if path.exists() else seed_state(seed)
     try:current=catalog()
