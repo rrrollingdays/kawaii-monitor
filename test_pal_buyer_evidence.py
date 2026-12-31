@@ -83,5 +83,134 @@ class PublicBuyerControlTest(unittest.TestCase):
         with patch('pal_buyer_evidence.fetch_public_html',side_effect=ScanBlocked('challenge')):
             with self.assertRaises(ScanBlocked):read_buyer_page(url,'G1')
 
+class VariantAbsenceTest(unittest.TestCase):
+    from pal_buyer_evidence import BuyerRows
+    def setUp(self):
+        self.old={'SID-OLD':{'variant':'グレー','size':'FREE','state':'OK'},
+                  '1':{'variant':'ピンク','size':'FREE','state':'OK'}}
+        self.current=self.BuyerRows({'1':self.old['1']})
+        self.current.absence_complete=True
+    def check(self, prior, run, old=None, current=None, verified=True, whole=False):
+        from pal_buyer_evidence import reconcile_variant_absence
+        return reconcile_variant_absence(self.old if old is None else old,
+             self.current if current is None else current, prior, run,
+             catalog_verified=verified,whole_delisted=whole)
+    def test_three_distinct_complete_rounds_event_once_and_reappearance(self):
+        _,c,e=self.check({},'run1');self.assertEqual(c['SID-OLD']['streak'],1);self.assertFalse(e)
+        _,c,e=self.check(c,'run1');self.assertEqual(c['SID-OLD']['streak'],1);self.assertFalse(e)
+        _,c,e=self.check(c,'run2');self.assertFalse(e)
+        _,c,e=self.check(c,'run1');self.assertEqual(c['SID-OLD']['streak'],2);self.assertFalse(e)
+        merged,c,e=self.check(c,'run3');self.assertEqual(e['SID-OLD']['state'],'OUT')
+        self.assertEqual(merged['SID-OLD']['variant'],'グレー')
+        self.assertEqual(merged['SID-OLD']['evidence'],'THREE_COMPLETE_OPTION_ABSENCES')
+        self.assertEqual(merged['SID-OLD']['absence_runs'],['run1','run2','run3'])
+        self.assertTrue(merged['SID-OLD']['missing'])
+        merged,c,e=self.check(c,'run4',old=merged);self.assertFalse(e);self.assertEqual(merged['SID-OLD']['state'],'OUT')
+        current=self.BuyerRows(self.old);current.absence_complete=True
+        merged,c,e=self.check(c,'run5',old=merged,current=current);self.assertFalse(c);self.assertFalse(e)
+        self.assertEqual(merged['SID-OLD']['state'],'OK');self.assertNotIn('missing',merged['SID-OLD'])
+    def test_partial_or_unknown_resets(self):
+        _,c,_=self.check({},'run1')
+        _,c,_=self.check(c,'run2')
+        after,c,e=self.check(c,'run3',verified=False);self.assertFalse(c);self.assertFalse(e);self.assertEqual(after['SID-OLD']['state'],'OK')
+        _,c,e=self.check(c,'run4');self.assertEqual(c['SID-OLD']['streak'],1);self.assertFalse(e)
+        _,c,e=self.check(c,'run5',current=dict(self.current));self.assertFalse(c);self.assertFalse(e)
+        unknown=self.BuyerRows({'1':dict(self.old['1'],state='UNKNOWN')});unknown.absence_complete=True
+        _,c,e=self.check({'SID-OLD':{'streak':2,'last_run':'run5'}},'run6',current=unknown)
+        self.assertFalse(c);self.assertFalse(e)
+    def test_replacement_conflicts_do_not_count(self):
+        from pal_buyer_evidence import ambiguous_variant_identity
+        current=self.BuyerRows({**self.current,'NEW':{'variant':'グレー','size':'ＦＲＥＥ','state':'OK'}});current.absence_complete=True
+        self.assertTrue(ambiguous_variant_identity(self.old,current))
+        _,c,e=self.check({'SID-OLD':{'streak':2,'last_run':'run2'}},'run3',current=current)
+        self.assertFalse(c);self.assertFalse(e)
+        self.assertTrue(ambiguous_variant_identity(self.old,{'1':dict(self.old['1'],variant='黒')}))
+        self.assertTrue(ambiguous_variant_identity({'old':{'variant':'グレー','size':'M'}}, {'new':{'variant':'グレー','size':'1'}}))
+        self.assertFalse(ambiguous_variant_identity({'old':{'variant':'グレー','size':'M'}}, {'new':{'variant':'グレー','size':'S'}}))
+    def test_whole_delist_does_not_duplicate(self):
+        merged,c,e=self.check({},'run1',whole=True);self.assertFalse(e);self.assertFalse(c)
+        self.assertEqual(merged['SID-OLD']['state'],'OUT')
+    def test_reset_all_unconfirmed_counters(self):
+        result=[]
+        reset_round({'_variant_absence':{'g':{'s':{'streak':2}}},'_pending_events':[1]},result.append)
+        self.assertEqual(result,[{'_variant_absence':{},'_unavailable_count':{},'_pending_events':[1]}])
+
+class CompletenessWitnessTest(PublicBuyerControlTest):
+    def real(self):
+        return self.fixture('在庫あり',self.cart())
+    def doc(self, real, *, color='ピンク', extra=''):
+        return ('<html><body><article id="item"><div id="details_right"><div class="cbk_sku_wrapper">'
+                f'<p class="cart_pic__desc__color">カラー：{color}</p>{real}</div>{extra}'
+                '</div></article><div id="commonCartBox"><div id="cbk_sku_wrapper_base" class="cbk_sku_wrapper">'
+                '<dl id="skuEvent"><input name="shopSkuCd" value=""></dl></div></div></body>')
+    def test_complete_main_table_ignores_explicit_dummy_template(self):
+        rows,status=parse_public_purchase_controls(self.doc(self.real()),'G1','olivedesolive')
+        self.assertEqual(status,'LIVE');self.assertTrue(rows.absence_complete);self.assertEqual(set(rows),{'1'})
+    def test_missing_real_id_is_unknown_not_absence(self):
+        incomplete=self.real().replace('name="shopSkuCd" value="1"','name="shopSkuCd" value=""')
+        rows,status=parse_public_purchase_controls(self.doc(self.real()+incomplete),'G1','olivedesolive')
+        self.assertIsNone(rows);self.assertEqual(status,'MISSING_REAL_ROW_ID')
+        rows,status=parse_public_purchase_controls(self.doc(self.real()+'<dl class="cart_inbox">'),'G1','olivedesolive')
+        self.assertIsNone(rows)
+    def test_unclosed_body_wrong_color_empty_wrapper_not_complete(self):
+        for source in [self.doc(self.real()).replace('</body>',''),
+                       self.doc(self.real(),color='黒'),
+                       self.doc(self.real(),extra='<div class="cbk_sku_wrapper"><p class="cart_pic__desc__color">カラー：黒</p></div>'),
+                       self.real()]:
+            rows,status=parse_public_purchase_controls(source,'G1','olivedesolive')
+            self.assertEqual(status,'LIVE');self.assertFalse(rows.absence_complete)
+    def test_duplicate_real_rows_not_complete(self):
+        rows,status=parse_public_purchase_controls(self.doc(self.real()+self.real()),'G1','olivedesolive')
+        self.assertIsNone(rows);self.assertEqual(status,'DUPLICATE_REAL_ROW')
+
+class BrandMonitorIntegrationTest(unittest.TestCase):
+    def test_all_three_emit_once_after_three_fresh_complete_rounds(self):
+        import copy
+        import niceclaup_monitor as nice
+        import olive_monitor as olive
+        import bellecharme_monitor as belle
+        from pal_buyer_evidence import BuyerRows
+        target='P00'
+        old={'A':{'variant':'ピンク','size':'F','state':'OK','price':1000},
+             'B':{'variant':'グレー','size':'F','state':'OK','price':1000}}
+        current=BuyerRows({'A':old['A']});current.absence_complete=True
+        for monitor in (nice,olive,belle):
+            with self.subTest(brand=monitor.BRAND):
+                ids=[f'P{i:02}' for i in range(10)]
+                catalog={gid:{'name':gid,'url':f'https://www.palcloset.jp/display/item/{gid}/?b={monitor.BRAND}','image':''} for gid in ids}
+                if monitor is olive:
+                    catalog=olive.CatalogRows(catalog);catalog.variant_catalog_complete=True
+                state={'_goods':{gid:{**info,'skus':copy.deepcopy(old if gid==target else {'A':old['A']})} for gid,info in catalog.items()},'_seen_goods':ids,'_prices':{gid:1000 for gid in ids}}
+                events=[]
+                def save(new):state.clear();state.update(copy.deepcopy(new))
+                def notify(new):events.extend(copy.deepcopy(new));return []
+                def run(run_id, mode):
+                    def fetch(gid):
+                        if gid==target and mode=='blocked':raise ScanBlocked('test')
+                        if gid==target and mode=='reappear':return copy.deepcopy(old),1000,(True if monitor is olive else monitor.ITEM_OK)
+                        if gid==target:return copy.deepcopy(current),1000,(True if monitor is olive else monitor.ITEM_OK)
+                        return {'A':copy.deepcopy(old['A'])},1000,(True if monitor is olive else monitor.ITEM_OK)
+                    with patch.object(monitor,'fetch_list_goods',return_value=catalog),patch.object(monitor,'fetch_item_state',side_effect=fetch),patch.object(monitor,'load_state',side_effect=lambda:copy.deepcopy(state)),patch.object(monitor,'save_state',side_effect=save),patch.object(monitor,'notify_events',side_effect=notify),patch.object(monitor,'scan_round_id',return_value=run_id),patch.object(monitor.time,'sleep'),patch.object(monitor.sys,'argv',[monitor.__name__+'.py']),patch.dict(monitor.os.environ,{'OLIVE_STOCK_UPDATES_CSV':'','OLIVE_BRAND_CHANGES_CSV':''}):
+                        monitor.main()
+                if monitor is olive:
+                    catalog.variant_catalog_complete=False;run('0','missing')
+                    self.assertEqual(state['_variant_absence'],{})
+                    catalog.variant_catalog_complete=True
+                run('1','missing');run('1','missing');run('2','missing');self.assertEqual(events,[])
+                self.assertEqual(state['_variant_absence'][target]['B']['streak'],2)
+                run('3','blocked');self.assertEqual(state['_variant_absence'],{})
+                self.assertEqual(state['_goods'][target]['skus']['B']['state'],'OK')
+                run('4','missing');run('5','missing');self.assertEqual(events,[])
+                run('6','missing');self.assertEqual([e['type'] for e in events],['SOLD_OUT'])
+                self.assertEqual(events[0].get('source_sku_id',events[0].get('sku_id')),'B')
+                self.assertEqual(events[0]['absence_runs'],['4','5','6'])
+                from pal_buyer_evidence import variant_absence_note
+                self.assertIn('官网SKU B',variant_absence_note(events));self.assertIn('4, 5, 6',variant_absence_note(events))
+                self.assertEqual(variant_absence_note([{'stock_hint':'normal'}]),'')
+                self.assertEqual(state['_goods'][target]['skus']['B']['state'],'OUT')
+                run('7','missing');self.assertEqual(len(events),1)
+                run('8','reappear');self.assertEqual([e['type'] for e in events],['SOLD_OUT','RESTOCK'])
+                self.assertNotIn('missing',state['_goods'][target]['skus']['B'])
+
 if __name__=='__main__':
     unittest.main()
