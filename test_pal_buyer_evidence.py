@@ -109,6 +109,25 @@ class VariantAbsenceTest(unittest.TestCase):
         current=self.BuyerRows(self.old);current.absence_complete=True
         merged,c,e=self.check(c,'run5',old=merged,current=current);self.assertFalse(c);self.assertFalse(e)
         self.assertEqual(merged['SID-OLD']['state'],'OK');self.assertNotIn('missing',merged['SID-OLD'])
+    def test_scan_round_id_uses_workflow_sequence_not_attempt(self):
+        from pal_buyer_evidence import scan_round_id
+        with patch.dict('os.environ',{'GITHUB_RUN_ID':'912345','GITHUB_RUN_NUMBER':'111','GITHUB_RUN_ATTEMPT':'2'}):
+            self.assertEqual(scan_round_id(),'github:111:912345')
+        with patch.dict('os.environ',{'GITHUB_RUN_ID':'912345','GITHUB_RUN_NUMBER':''}):
+            self.assertIsNone(scan_round_id())
+    def test_unsaved_failed_github_run_breaks_streak(self):
+        _,c,e=self.check({},'github:110:1001')
+        _,c,e=self.check(c,'github:111:1009')
+        self.assertEqual(c['SID-OLD']['streak'],2)
+        # 112 never saved state. 113 is only a new first round.
+        _,c,e=self.check(c,'github:113:1030')
+        self.assertFalse(e);self.assertEqual(c['SID-OLD']['streak'],1)
+        _,c,e=self.check(c,'github:112:1020') # stale rerun cannot increment
+        self.assertFalse(e);self.assertEqual(c['SID-OLD']['streak'],1)
+        _,c,e=self.check(c,'github:114:1050')
+        self.assertFalse(e);self.assertEqual(c['SID-OLD']['streak'],2)
+        _,c,e=self.check(c,'github:115:1100')
+        self.assertEqual(e['SID-OLD']['absence_runs'],['github:113:1030','github:114:1050','github:115:1100'])
     def test_partial_or_unknown_resets(self):
         _,c,_=self.check({},'run1')
         _,c,_=self.check(c,'run2')
