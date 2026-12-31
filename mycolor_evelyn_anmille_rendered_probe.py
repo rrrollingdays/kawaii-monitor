@@ -135,7 +135,7 @@ def classify(doc: dict,brand: str,code: str, now:datetime|None=None) -> dict:
     return {"brand":brand,"code":code,"url":doc["url"],"notice":notices,"rows":rows,
             "complete":all(x["state"]!="UNKNOWN" for x in rows.values())}
 
-async def read_rendered(page, url: str, brand: str, code: str) -> dict:
+async def read_rendered(page, url: str, brand: str, code: str, metadata=False) -> dict:
     """Navigate known official route and read rendered buyer modal; never press purchase."""
     if not exact_route(url,brand,code):raise RenderUnknown("unexpected route")
     response=await page.goto(url,wait_until="load",timeout=25000)
@@ -169,6 +169,9 @@ async def read_rendered(page, url: str, brand: str, code: str) -> dict:
     first_v=classify(first,brand,code)
     second_v=classify(second,brand,code)
     if first_v["rows"]!=second_v["rows"]:raise RenderUnknown("buyer controls changed during read")
+    if metadata:
+        # Metadata (prices, IDs, shipping) only; never use these scripts for stock.
+        second_v['metadata_html']=await page.content()
     return second_v
 
 def self_test():
@@ -242,6 +245,128 @@ async def smoke():
             await browser.close()
     print(f"complete_live_products={found}/{len(products)}")
     if found!=len(products):raise SystemExit(1)
+
+
+def strict_catalog_page(h, brand, page_no):
+    """Complete official list for discovery; never read stock labels/quantity here."""
+    from urllib.parse import urljoin
+    import html
+    m=re.search(r'class="item-page__count__val">\s*([\d,]+)件',h)
+    bid=BRANDS[brand]
+    if not m or brand+"の商品一覧" not in h or "item-page__list" not in h:
+        raise RenderUnknown("unverified catalog page "+str(page_no))
+    total=int(m[1].replace(",",""))
+    cards=[]
+    for seg in re.split(r"<li data-index=",h)[1:]:
+        br=re.search(r'data-ga_ec_goods_brand="([^"]+)"',seg)
+        co=re.search(r'data-ga_ec_goods_id="([^"]+)"',seg)
+        nm=re.search(r'data-ga_ec_goods_name="([^"]+)"',seg)
+        route=re.search(r'href="([^"]*?/item/detail/(1_'+bid+r'_[A-Za-z0-9-]+_\d+)/([^?"\s/]+)[^"]*)"',seg)
+        im=re.search(r'<img src="([^"]+/photo/[^"]+|/photo/[^"]+)"',seg)
+        if not br or html.unescape(br[1]).casefold()!=brand.casefold() or not co or not route or not nm:
+            raise RenderUnknown("invalid or mixed-brand catalog card")
+        code=co[1]; url=urljoin("https://evelyn.tokyo.jp",html.unescape(route[1]))
+        if not exact_route(url,brand,code) or not re.fullmatch(r"[A-Za-z0-9-]+",route[3]):
+            raise RenderUnknown("catalog route/color identity mismatch")
+        price=re.search(r'([\d,]+)円',seg)
+        cards.append((code,route[2],route[3],html.unescape(nm[1]),
+                      urljoin("https://evelyn.tokyo.jp",html.unescape(im[1])) if im else "",
+                      int(price[1].replace(",","")) if price else 0))
+    return total,cards
+
+def discover_catalog(brand, fetch):
+    import time, logging
+    bid=BRANDS[brand]
+    base="https://evelyn.tokyo.jp/item?brand_id="+bid+("&menu_store_id=3" if bid=="2" else "")
+    cards=[]; keys=set(); total=None; expected_pages=None
+    for p in range(1,41):
+        # Single standard HTTP attempt; rate-limit protection is not bypassed.
+        n,rows=strict_catalog_page(fetch(base+("&page="+str(p) if p>1 else "")),brand,p)
+        if p==1:
+            total=n
+            if total<10 or not rows: raise RenderUnknown("catalog too small")
+            expected_pages=(total+len(rows)-1)//len(rows)
+            if expected_pages>40: raise RenderUnknown("catalog page limit")
+        if n!=total or not rows: raise RenderUnknown("catalog changed during discovery")
+        for c,d,col,name,im,price in rows:
+            k=(d,col)
+            if k in keys: raise RenderUnknown("duplicate catalog card/moving pagination")
+            keys.add(k);cards.append((c,d,col,name,im,price))
+        logging.info("%s catalog %d/%d cards %d/%d",brand,p,expected_pages,len(cards),total)
+        if p==expected_pages:break
+        time.sleep(1.0)
+    if len(cards)!=total:raise RenderUnknown("incomplete catalog")
+    goods={}
+    for c,d,col,name,im,price in cards:
+        item=goods.setdefault(c,{"code":c,"name":name,"routes":{},"image":im,"price":price})
+        item["routes"].setdefault(d,[]).append(col)
+        if price and not item["price"]:item["price"]=price
+    return goods,total
+
+async def scan_rendered_catalog(brand,catalog,convert):
+    """Exactly the same scan entry for production and read-only audits.
+    No stock endpoint. One browser, one sequential page, explicit delay.
+    """
+    import asyncio, logging
+    from playwright.async_api import async_playwright
+    current={}; errors={}; abandoned=""; consecutive_unknown=0
+    async with async_playwright() as p:
+        browser=await p.chromium.launch(headless=True)
+        context=await browser.new_context(locale="ja-JP",timezone_id="Asia/Tokyo")
+        page=await context.new_page()
+        try:
+            for i,(code,info) in enumerate(sorted(catalog.items()),1):
+                if abandoned:
+                    errors[code]="unread because scan stopped safely: "+abandoned
+                    continue
+                try:
+                    parts=[]
+                    for route,cols in sorted(info["routes"].items()):
+                        url="https://evelyn.tokyo.jp/item/detail/"+route+("?menu_store_id=3" if brand=="An MILLE" else "")
+                        doc=await read_rendered(page,url,brand,code,metadata=(brand=="An MILLE"))
+                        if not doc.get("complete"):raise RenderUnknown("ambiguous visible SKU control")
+                        if not set(cols).issubset({s["color_code"] for s in doc["rows"].values()}):
+                            raise RenderUnknown("catalog color missing from rendered detail")
+                        parts.append(doc)
+                        await asyncio.sleep(1.0)
+                    current[code]=convert(info,parts)
+                    consecutive_unknown=0
+                except Exception as e:
+                    errors[code]=str(e)
+                    consecutive_unknown+=1
+                    logging.warning("%s unknown %s: %s",brand,code,e)
+                    # Protect the official site. Never retry access denied, rate
+                    # limits, or repeated uncertainty with a different route.
+                    if (isinstance(e,RateLimited) or re.search(r"HTTP (?:403|429)|CAPTCHA",str(e),re.I)
+                        or consecutive_unknown>=5):
+                        abandoned=str(e)
+                    await asyncio.sleep(2.0)
+                if i%20==0:logging.info("%s real buyer details %d/%d, verified %d, unknown %d",brand,i,len(catalog),len(current),len(errors))
+        finally:
+            await context.close()
+            await browser.close()
+    return current,errors
+
+def audit_summary(brand,catalog,current,errors,previous,view):
+    """Read-only aggregate and precise public risk SKUs; no shop data."""
+    from collections import Counter
+    counts=Counter(); risks=[]; missing=[]
+    for c,p in current.items():
+        new=view(p)
+        old=view(previous.get(c,{}))
+        for key,now in new.items():
+            counts[now]+=1
+            before=old.get(key,"UNKNOWN")
+            if before!="UNKNOWN" and before!=now and ((before in ("OK","UPCOMING"))!=(now in ("OK","UPCOMING"))):
+                risks.append({"code":c,"sku":key,"old":before,"actual":now})
+            elif before=="UNKNOWN":
+                missing.append({"code":c,"sku":key,"actual":now})
+    print("AUDIT_SUMMARY",json.dumps({"brand":brand,"catalog":len(catalog),"verified":len(current),"unknown":len(errors),
+         "actual_states":dict(counts),"risk_skus":len(risks),"new_to_state":len(missing),
+         "historical_absent":len(set(previous)-set(catalog))},ensure_ascii=False),flush=True)
+    for x in risks:print("PUBLIC_RISK_SKU",json.dumps(x,ensure_ascii=False),flush=True)
+    for c in sorted(errors):print("UNKNOWN_PRODUCT",c,errors[c],flush=True)
+    return counts
 
 if __name__=="__main__":
     self_test()
