@@ -138,5 +138,55 @@ class MonitorTests(unittest.TestCase):
             self.assertIn(GID, email.call_args.args[1])
             self.assertIn("待复核", email.call_args.args[0])
 
+class HistoricalRemovedSeedTest(unittest.TestCase):
+    from pal_buyer_evidence import BuyerRows
+    GID="0162050160"
+    def current(self,*extra):
+        rows=self.BuyerRows({"01620501601":{"variant":"ベージュ","size":"FREE","state":"OK"},
+                             "01620501604":{"variant":"ブラック","size":"FREE","state":"OK"}})
+        rows.update(extra)
+        rows.absence_complete=True
+        return rows
+    def test_seed_exact_public_ids_without_old_stock_or_events(self):
+        current=self.current()
+        result=m.restore_verified_removed_history(self.GID,dict(current),current)
+        self.assertEqual(set(result)-set(current),{"01620501603","01620501602"})
+        for sid in ("01620501603","01620501602"):
+            self.assertEqual(result[sid]["state"],"OUT")
+            self.assertTrue(result[sid]["missing"])
+            self.assertEqual(result[sid]["evidence"],"ARCHIVED_ID_AND_THREE_COMPLETE_OPTION_ABSENCES")
+        self.assertEqual(m.restore_verified_removed_history(self.GID,result,current),result)
+        result["01620501602"]["state"]="OK" # known later state must not be overwritten
+        self.assertEqual(m.restore_verified_removed_history(self.GID,result,current)["01620501602"]["state"],"OK")
+    def test_uncertainty_and_ambiguous_replacement_preserves(self):
+        current=self.current()
+        self.assertEqual(m.restore_verified_removed_history(self.GID,dict(current),dict(current)),dict(current))
+        self.assertEqual(m.restore_verified_removed_history("UNRELATED",{},current),{})
+        current=self.current(("new",{"variant":"ピンク","size":"FREE","state":"OK"}))
+        result=m.restore_verified_removed_history(self.GID,dict(current),current)
+        self.assertNotIn("01620501602",result)
+        current=self.current(("01620501602",{"variant":"黒","size":"FREE","state":"OK"}))
+        result=m.restore_verified_removed_history(self.GID,{},current)
+        self.assertNotIn("01620501602",result)
+    def test_monitor_idempotent_seed_silent_then_reappearance_restock(self):
+        original=self.current()
+        catalog={self.GID:{"name":"test","url":f"{m.BASE_URL}/display/item/{self.GID}/?b={m.BRAND}","image":""}}
+        for i in range(10):catalog[f"OTHER{i}"]={"name":"other","image":"","url":f"{m.BASE_URL}/display/item/OTHER{i}/"}
+        state={"_goods":{gid:{**info,"skus":dict(original)} for gid,info in catalog.items()},"_seen_goods":list(catalog),"_prices":{gid:1000 for gid in catalog}}
+        events=[]
+        def save(s):state.clear();state.update(copy.deepcopy(s))
+        def notify(e):events.extend(copy.deepcopy(e));return []
+        def run(rows):
+            def fetch(gid):return (copy.deepcopy(rows if gid==self.GID else original),1000,m.ITEM_OK)
+            with patch.object(m,"fetch_list_goods",return_value=catalog),patch.object(m,"fetch_item_state",side_effect=fetch),patch.object(m,"load_state",side_effect=lambda:copy.deepcopy(state)),patch.object(m,"save_state",side_effect=save),patch.object(m,"notify_events",side_effect=notify),patch.object(m.time,"sleep"),patch.object(m.sys,"argv",["niceclaup_monitor.py"]):
+                m.main()
+        run(original);self.assertEqual(events,[])
+        self.assertEqual(state["_goods"][self.GID]["skus"]["01620501603"]["state"],"OUT")
+        run(original);self.assertEqual(events,[])
+        appeared=self.current(("01620501603",{"variant":"ブラウン","size":"FREE","state":"OK"}))
+        run(appeared);self.assertEqual([e["type"] for e in events],["RESTOCK"])
+        self.assertEqual(state["_goods"][self.GID]["skus"]["01620501603"]["state"],"OK")
+        run(appeared);self.assertEqual(len(events),1)
+
 if __name__ == "__main__":
     unittest.main()
