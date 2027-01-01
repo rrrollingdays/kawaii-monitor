@@ -20,6 +20,7 @@ from delist_html_evidence import fetch_evidence, evidence_kind
 from buyer_headless_adapters import grl_observe
 from public_buyer_chrome import PublicChrome, PublicChromeBatch, TransportLost, AccessRestricted
 from buyer_page_evidence import BUYABLE, PREORDER, SOLD_OUT, UNKNOWN, whole_product_status
+from rendered_variant_guard import KEY as VARIANT_GUARD, formal_run, priorities, batch_plan, advance, mark_delivered
 
 BASE = "https://www.grail.bz"
 LIST_URL = BASE + "/disp/itemlist/?page={page}"
@@ -396,13 +397,16 @@ def main():
     cursor=int(prev.get("_buyer_cursor",0))%len(routes)
     limit=max(1,min(150,int(os.environ.get("GRL_BUYER_BATCH","100"))))
     if not prev.get("_buyer_transport_v2"):cursor=max(0,cursor-limit)
-    batch=routes[cursor:cursor+limit]
+    run_no=formal_run(os.environ)
+    guard_previous=prev.get(VARIANT_GUARD,{})
+    batch=batch_plan(routes,cursor,limit,priorities(guard_previous,run_no,limit))
+    scopes={}
     processed=0
     live=set();restricted=False
     absent=set(prev.get("_buyer_absent_routes",[]))
     try:
         with PublicChromeBatch(PublicChrome) as chrome:
-            for route in batch:
+            for route,advance_cursor in batch:
                 item=final[route];style=style_code(route,item)
                 if not style:continue
                 try:obs=chrome.observe(grl_observe,style,route)
@@ -411,8 +415,9 @@ def main():
                 except TransportLost:
                     restricted=True;logger.warning("GRL本地浏览器传输中断，停止本批");break
                 except Exception as exc:
-                    processed+=1;logger.warning("GRL购买控件读取未知: %s %s",style,exc);continue
-                processed+=1
+                    processed=max(processed,advance_cursor);logger.warning("GRL购买控件读取未知: %s %s",style,exc);continue
+                processed=max(processed,advance_cursor)
+                scopes[route]={**obs.get('variant_scope',{}),'owner':style}
                 if not obs.get("rows"):
                     if obs.get("page_status")==404: absent.add(route)
                     logger.warning("GRL实际买家页无可核规格: %s",style);continue
@@ -430,7 +435,7 @@ def main():
                     new_skus[label]=sold
                 item["buyer_skus"]=new_skus
                 whole=whole_product_status(row[2] for row in obs["rows"])
-                if whole in (BUYABLE,SOLD_OUT):
+                if whole in (BUYABLE,SOLD_OUT) and not (whole==SOLD_OUT and any(v is False for v in new_skus.values())):
                     before=old.get("soldout");now_sold=int(whole==SOLD_OUT)
                     if not baseline and type(before) is int and before in (0,1) and before!=now_sold and not any(e.get("sku") and e.get("code")==style for e in events):
                         events.append({"type":"SOLD_OUT" if now_sold else "RESTOCK","product_name":item["name"],
@@ -473,9 +478,33 @@ def main():
         final["_grl_delist_catalog"]=sorted({style_code(route,item) for route,item in products.items()}-{""})
     else:
         invalidate_round(final,lambda st:final.update(st))
+    owner_routes={r:style_code(r,o) for r,o in prev_codes.items()}
+    owner_routes.update({r:style_code(r,o) for r,o in products.items()})
+    from collections import Counter
+    owner_count=Counter(owner_routes.values())
+    unique={r for r in routes if owner_routes.get(r) and owner_count[owner_routes[r]]==1}
+    history,removed=advance(guard_previous,scopes,run_no,healthy=CATALOG_COMPLETE and not restricted,unique_routes=unique,run_id=os.environ.get('GITHUB_RUN_ID'))
+    final[VARIANT_GUARD]=history
     final["_event_outbox"]=list(prev.get("_event_outbox",[]))+([] if baseline else events)
     save_state(final)
     flush_buyer_outbox(final)
+    fresh=[]
+    if not baseline:
+        for route,label,identity in removed:
+            item=final.get(route,{})
+            before=item.get("buyer_skus",{}).get(label)
+            if before is True:
+                mark_delivered(history,route,label,identity,run_no);continue
+            if before is not False:continue
+            event={"type":"SOLD_OUT","product_name":item["name"],"code":owner_routes[route],"sku":label,
+                   "url":PRODUCT_URL.format(code=route),"image":item["image"],"time":now}
+            fresh.append((route,label,identity,event))
+        # Only send/retry a freshly confirmed absence; leave prior stock on failure.
+        if fresh and "SOLD_OUT" in notify_events([row[3] for row in fresh]):
+            for route,label,identity,event in fresh:
+                if mark_delivered(history,route,label,identity,run_no):
+                    final[route]["buyer_skus"][label]=True
+        if removed:save_state(final)
     logger.info("GRL原目录范围%s，本轮实际买家款%s，确认可读%s，未知保留，事件%s",
                 len(routes),len(batch),len(live),len(events))
 
