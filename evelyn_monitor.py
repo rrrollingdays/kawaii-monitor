@@ -234,20 +234,32 @@ def discover_cards():
 
 def rendered_evelyn_product(info,parts):
     """Only actual rendered buyer status. Keep bool stocks for compatibility."""
-    stocks={}; states={}; urls=[]
+    stocks={}; states={}; urls=[]; absence_routes=[]
     for doc in parts:
         urls.append(doc["url"])
+        eligible=(doc.get("absence_eligible") is True and doc.get("complete") is True and doc.get("brand")=="evelyn" and doc.get("code")==info["code"])
+        route_keys=[]
         for row in doc["rows"].values():
             key=f"色{row['color_code']}-{row['size_name']}"
+            route_keys.append(key)
             st=row["state"]
             if st not in ("OK","OUT","UPCOMING"):raise RenderUnknown("unknown SKU cannot update")
             state={"state":st,"opens_at_jst":row["opens_at_jst"],"color":row["color_code"],
                    "size":row["size_name"],"color_name":row["color_name"]}
+            if eligible:
+                state["buyer_verified"]=True
+                state["size_code"]=row["size_code"]
             if key in states and states[key]!=state:raise RenderUnknown("conflicting rendered route SKU")
             stocks[key]=st in ("OK","UPCOMING");states[key]=state
+        absence_routes.append({"url":doc["url"],"keys":sorted(route_keys),"notice":doc.get("notice",[]),"eligible":eligible})
     if not stocks:raise RenderUnknown("empty rendered SKU")
-    return {"name":info["name"],"hinban":info["code"],"price":info["price"],"image":info["image"],
+    result={"name":info["name"],"hinban":info["code"],"price":info["price"],"image":info["image"],
             "stocks":stocks,"rendered_states":states,"official_url":urls[0],"official_urls":urls}
+    expected={DETAIL_URL.format(gid=r):sorted(set(cols)) for r,cols in info.get("routes",{}).items()}
+    if (expected and len(urls)==len(set(urls)) and set(urls)==set(expected) and all(r["eligible"] for r in absence_routes)
+            and all(set(expected[r["url"]]).issubset({row["color_code"] for row in doc["rows"].values()}) for r,doc in zip(absence_routes,parts))):
+        result["sku_absence_evidence"]={"complete":True,"routes":[{k:v for k,v in r.items() if k!="eligible"} for r in sorted(absence_routes,key=lambda r:r["url"])],"catalog_colors":dict(sorted(expected.items())),"keys":sorted(states)}
+    return result
 
 
 def scan_items(items):
@@ -315,6 +327,70 @@ def save_state(state):
     except:
         pass
 
+def formal_round_from_env(env):
+    """Use only the formal main workflow's stable ID/sequence, never wall clock."""
+    if (env.get("GITHUB_ACTIONS")!="true" or env.get("GITHUB_WORKFLOW")!="Evelyn Monitor"
+            or env.get("GITHUB_REF")!="refs/heads/main"
+            or env.get("GITHUB_EVENT_NAME") not in ("schedule","workflow_dispatch")):
+        return None
+    rid=env.get("GITHUB_RUN_ID",""); number=env.get("GITHUB_RUN_NUMBER","")
+    if not isinstance(rid,str) or not isinstance(number,str) or not rid.isdigit() or not number.isdigit():
+        return None
+    if int(rid)<1 or int(number)<1:return None
+    return {"id":rid,"number":int(number)}
+
+def valid_formal_round(value):
+    return (isinstance(value,dict) and isinstance(value.get("id"),str)
+            and value["id"].isdigit() and int(value["id"])>0
+            and type(value.get("number")) is int and value["number"]>0)
+
+def follows_formal_round(current,prior):
+    if not valid_formal_round(current) or not valid_formal_round(prior):return False
+    return current["id"]!=prior["id"] and current["number"]==prior["number"]+1
+
+def confirm_missing_evelyn(before,cur,info,counts,round_id,prior_round,healthy):
+    """Only previously rendered exact identities on a complete actual route set."""
+    next_counts={}; gone=set(); events=[]
+    proof=cur.get("sku_absence_evidence",{})
+    expected={DETAIL_URL.format(gid=r):sorted(set(cols)) for r,cols in info.get("routes",{}).items()}
+    actual_urls={r.get("url") for r in proof.get("routes",[])}
+    old_urls=set(before.get("official_urls") or [before.get("official_url")])
+    healthy=(healthy and valid_formal_round(round_id) and cur.get("hinban")==before.get("hinban")==info.get("code")
+             and proof.get("complete") is True and bool(expected)
+             and proof.get("catalog_colors")==expected and actual_urls==set(expected)
+             and old_urls.issubset(actual_urls) and proof.get("keys")==sorted(cur.get("stocks",{}))
+             and set(cur.get("stocks",{}))==set(cur.get("rendered_states",{})) and bool(cur.get("stocks"))
+             and all(v.get("buyer_verified") is True and v.get("size_code") and v.get("state") in ("OK","OUT")
+                     and not v.get("opens_at_jst") for v in cur["rendered_states"].values()))
+    if valid_formal_round(round_id) and valid_formal_round(prior_round):
+        if ((round_id["id"]==prior_round["id"]) != (round_id["number"]==prior_round["number"]) or round_id["number"]<prior_round["number"]):healthy=False
+    signature=json.dumps(proof,ensure_ascii=False,sort_keys=True,separators=(",",":")) if healthy else ""
+    for k,row in before.get("rendered_states",{}).items():
+        if k in cur.get("stocks",{}):continue
+        if (not healthy or row.get("buyer_verified") is not True or row.get("state") not in ("OK","OUT")
+                or row.get("opens_at_jst") or not row.get("color") or not row.get("size") or not row.get("size_code")
+                or k!=f"色{row['color']}-{row['size']}"):continue
+        old_count=counts.get(k,{})
+        same=old_count.get("signature")==signature
+        duplicate=same and old_count.get("round")==round_id
+        if duplicate:streak=min(3,int(old_count.get("streak",0)))
+        elif same and old_count.get("round")==prior_round and follows_formal_round(round_id,prior_round):streak=min(3,int(old_count.get("streak",0))+1)
+        else:streak=1
+        next_counts[k]={"streak":streak,"round":round_id,"signature":signature}
+        if streak<3 or duplicate:continue
+        gone.add(k)
+        if row["state"]=="OK" and before.get("stocks",{}).get(k) is True:
+            events.append({"type":"SOLD_OUT","product_name":info["name"],"code":info["code"],
+                           "sku":k,"url":cur["official_url"],"image":info["image"]})
+    return next_counts,gone,events
+
+def reset_missing_sku_round(state):
+    state=dict(state)
+    state["_sku_absent_count"]={}
+    state.pop("_sku_absence_round",None)
+    # Whole-product guard writes only when it has a pending streak.
+    if not invalidate_round(state,save_state):save_state(state)
+
 def main():
     if "--rendered-audit" in sys.argv:
         items=discover_cards()
@@ -346,7 +422,7 @@ def main():
         items = discover_cards()
     except Exception:
         logger.exception("商品目录读取失败，保留旧状态")
-        invalidate_round(load_state(), save_state)
+        reset_missing_sku_round(load_state())
         return
     if not items:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
@@ -366,13 +442,16 @@ def main():
         current,errors=scan_items(items)
     except Exception:
         logger.exception("真实购买页整轮失败；保留历史")
-        invalidate_round(prev,save_state)
+        reset_missing_sku_round(prev)
         return
     if any("scan stopped safely" in x or "HTTP 429" in x or "HTTP 403" in x for x in errors.values()) or len(current)<max(10,int(len(items)*.85)) or (product_states and len(items)<len(prev.get("_last_catalog",items))*.75):
         logger.warning("真实页面或目录覆盖不足；保留旧状态，不发警报")
         invalidate_round(prev,save_state)
         return
     events = []
+    sku_counts={}; confirmed_missing=set()
+    round_id=formal_round_from_env(os.environ)
+    full_round=not errors and set(current)==set(items)
     for hinban,cur in current.items():
         info=items[hinban]; stocks=cur["stocks"]
         url=cur["official_url"]
@@ -427,6 +506,16 @@ def main():
         final_state[gid]=dict(cur,stocks={**old.get("stocks",{}),**cur["stocks"]},
              rendered_states={**old.get("rendered_states",{}),**cur["rendered_states"]},
              official_urls=sorted(set(old.get("official_urls",[])+cur["official_urls"])))
+        if old and not is_baseline:
+            counts,gone,extra=confirm_missing_evelyn(old,cur,items[gid],prev.get("_sku_absent_count",{}).get(gid,{}),round_id,prev.get("_sku_absence_round"),full_round and gid not in confirmed)
+            if counts:sku_counts[gid]=counts
+            for key in gone:
+                final_state[gid]["stocks"][key]=False
+                final_state[gid]["rendered_states"][key]=dict(old["rendered_states"][key],state="OUT",missing_confirmed=True)
+                confirmed_missing.add((gid,key))
+            events.extend(extra)
+    final_state["_sku_absent_count"]=sku_counts
+    final_state["_sku_absence_round"]=round_id
     for gid, old in prev.items():
         if not gid.startswith("_") and gid not in current and isinstance(old, dict) and old.get("stocks"):
             final_state[gid] = old
@@ -469,7 +558,11 @@ def main():
             waiting.append(e); continue
         typ = e["type"]; sk = e.get("sku")
         if typ in ("SOLD_OUT","RESTOCK","NEW") and sk not in cur["stocks"]:
-            waiting.append(e); continue
+            if (e["code"],sk) in confirmed_missing:
+                if typ=="SOLD_OUT":ready[(typ,e["code"],sk,e.get("new_price"))]=e
+                # A confirmed absent SKU cannot justify an old RESTOCK/NEW.
+            else:waiting.append(e)
+            continue
         if typ == "SOLD_OUT" and cur["stocks"].get(sk) is not False:
             continue
         if typ == "RESTOCK" and cur["stocks"].get(sk) is not True:
