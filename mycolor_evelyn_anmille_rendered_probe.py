@@ -174,6 +174,11 @@ async def read_rendered(page, url: str, brand: str, code: str, metadata=False) -
     first_v=classify(first,brand,code)
     second_v=classify(second,brand,code)
     if first_v["rows"]!=second_v["rows"]:raise RenderUnknown("buyer controls changed during read")
+    if brand=="evelyn" and not metadata:
+        # Evelyn adds its own stable absence evidence without altering AN MILLE.
+        second_v["absence_eligible"]=(first_v.get("notice")==second_v.get("notice")
+                                      and first_v.get("complete") is True
+                                      and second_v.get("complete") is True)
     if metadata:
         # AN MILLE's absence evidence additionally requires the same visible
         # sale notice in both independently read modal snapshots. Evelyn does
