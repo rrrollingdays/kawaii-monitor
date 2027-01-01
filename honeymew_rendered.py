@@ -8,6 +8,7 @@ import re
 import time
 import unicodedata
 from urllib.parse import urlsplit
+from variant_removal_guard import honey_id
 
 LOG = logging.getLogger("honeymew-rendered")
 ROOT_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
@@ -89,7 +90,8 @@ def expected_rows(spec):
 
 def result(spec, root, issue=None):
     return {"root":root,"code":spec["code"],"page_state":UNKNOWN,"issue":issue,
-            "rows":{f"{c} / {s}":UNKNOWN for c,s in expected_rows(spec)}}
+            "rows":{f"{c} / {s}":UNKNOWN for c,s in expected_rows(spec)},
+            "actual_rows":{},"absence_complete":False}
 
 def ready(d, code):
     return d.get("codes")==[code] and d.get("areaCount")==1 and len(d.get("colors",[]))>0 and \
@@ -156,7 +158,7 @@ async def inspect(page, root, spec, halted):
         if not resp or not exact_page(page.url,root):
             out["issue"]="no response or unexpected redirect"
             return out
-        if resp.status in (403,429):
+        if resp.status in (401,403,429):
             halted.set()
             out["issue"]=f"site response HTTP {resp.status}; pending clear evidence"
             return out
@@ -190,42 +192,99 @@ async def inspect(page, root, spec, halted):
         await dismiss_optional_cookie_dialog(page)
         d=await wait_state(page,spec["code"],timeout=18)
         out["page_state"]="LIVE"
-        for color_name, sizes in spec["colors"].items():
+        # Enumerate the entire actual visible selector, not only catalogue
+        # labels. Missing controls are never manufactured from catalogue data.
+        def identities(options):
+            keys=[(x.get("id"),norm(x.get("name"))) for x in options]
+            return keys if (keys and all(CONTROL_ID.fullmatch(i or "") and label for i,label in keys)
+                            and len({i for i,_ in keys})==len(keys)
+                            and len({name for _,name in keys})==len(keys)) else None
+        colors=identities(d["colors"])
+        complete=bool(colors)
+        expected={(norm(c),norm(s)):f"{c} / {s}" for c,s in expected_rows(spec)}
+        for cid,color_name in colors or []:
             try:
-                color_matches=[z for z in d["colors"] if z["name"]==norm(color_name)]
-                if len(color_matches)!=1: continue
-                c=color_matches[0]
+                if identities(d["colors"])!=colors:raise ValueError("color list changed")
+                c=next(z for z in d["colors"] if z["id"]==cid)
                 if not c.get("checked"):
                     prior=tuple(s["id"] for s in d["sizes"])
-                    await select_control(page,c["id"])
-                    d=await wait_state(page,spec["code"],colorid=c["id"],previous_sizeids=prior)
-                c=next(z for z in d["colors"] if z["id"]==c["id"] and z["checked"])
-                for size_name in sizes:
-                    label=f"{color_name} / {size_name}"
-                    candidates=[z for z in d["sizes"] if z["name"]==norm(size_name)]
-                    if len(candidates)!=1: continue
-                    size=candidates[0]
-                    # An explicit sold-out label is already positive evidence for
-                    # this exact displayed size. Other sizes must be actively
-                    # selected to verify the actual enabled purchase button.
+                    await select_control(page,cid)
+                    d=await wait_state(page,spec["code"],colorid=cid,previous_sizeids=prior)
+                c=next(z for z in d["colors"] if z["id"]==cid and z["checked"])
+                sizeids=identities(d["sizes"])
+                if not sizeids or identities(d["colors"])!=colors:
+                    raise ValueError("ambiguous/partial selector")
+                for sid,size_name in sizeids:
+                    if identities(d["sizes"])!=sizeids:raise ValueError("size list changed")
+                    size=next(z for z in d["sizes"] if z["id"]==sid)
                     if not size.get("checked") and norm(size.get("status")).upper()!="SOLD OUT":
-                        try:
-                            await select_control(page,size["id"])
-                            d=await wait_state(page,spec["code"],colorid=c["id"],sizeid=size["id"])
-                            size=next(x for x in d["sizes"] if x["id"]==size["id"])
-                            c=next(x for x in d["colors"] if x["id"]==c["id"] and x["checked"])
-                        except Exception as exc:
-                            LOG.warning("Size selection unconfirmed: %s", type(exc).__name__)
-                            continue
-                    out["rows"][label]=classify(d,c,size)
+                        await select_control(page,sid)
+                        d=await wait_state(page,spec["code"],colorid=cid,sizeid=sid)
+                        size=next(x for x in d["sizes"] if x["id"]==sid)
+                        c=next(x for x in d["colors"] if x["id"]==cid and x["checked"])
+                    value=classify(d,c,size)
+                    key=honey_id(color_name,size_name)
+                    if not key or key in out["actual_rows"]:raise ValueError("duplicate option")
+                    out["actual_rows"][key]=value
+                    if (color_name,size_name) in expected:out["rows"][expected[(color_name,size_name)]]=value
+                    if value==UNKNOWN:complete=False
+                # Positive witness from a second independent DOM read after
+                # the selected option list has settled, not an absent button.
+                await asyncio.sleep(.8)
+                witness=await snapshot(page)
+                if (witness!=d or not ready(witness,spec["code"]) or
+                        identities(witness["colors"])!=colors or
+                        identities(witness["sizes"])!=sizeids or
+                        next(x["id"] for x in witness["colors"] if x["checked"])!=cid):
+                    raise ValueError("purchasing selector not stable")
+                d=witness
             except Exception as exc:
-                LOG.warning("Color selection unconfirmed: %s", type(exc).__name__)
-                # A partial or ambiguous color never overwrites its previous
-                # stock. Recover the next color only from fresh rendered data.
+                complete=False
+                LOG.warning("Color/size enumeration incomplete: %s", type(exc).__name__)
+                try:d=await wait_state(page,spec["code"],timeout=3)
+                except Exception:break
+        out["absence_complete"]=bool(complete and out["actual_rows"] and
+                                     all(v in ("BUYABLE","SOLD_OUT") for v in out["actual_rows"].values()))
+        # Preserve the existing individually conclusive scanner for any ordinary
+        # expected row not reached by the strict complete-table witness.
+        if not out["absence_complete"]:
+            for color_name, sizes in spec["colors"].items():
                 try:
-                    d=await wait_state(page,spec["code"],timeout=3)
-                except Exception:
-                    break
+                    color_matches=[z for z in d["colors"] if z["name"]==norm(color_name)]
+                    if len(color_matches)!=1: continue
+                    c=color_matches[0]
+                    if not c.get("checked"):
+                        prior=tuple(s["id"] for s in d["sizes"])
+                        await select_control(page,c["id"])
+                        d=await wait_state(page,spec["code"],colorid=c["id"],previous_sizeids=prior)
+                    c=next(z for z in d["colors"] if z["id"]==c["id"] and z["checked"])
+                    for size_name in sizes:
+                        label=f"{color_name} / {size_name}"
+                        if out["rows"].get(label)!=UNKNOWN:continue
+                        candidates=[z for z in d["sizes"] if z["name"]==norm(size_name)]
+                        if len(candidates)!=1: continue
+                        size=candidates[0]
+                        # An explicit sold-out label is already positive evidence for
+                        # this exact displayed size. Other sizes must be actively
+                        # selected to verify the actual enabled purchase button.
+                        if not size.get("checked") and norm(size.get("status")).upper()!="SOLD OUT":
+                            try:
+                                await select_control(page,size["id"])
+                                d=await wait_state(page,spec["code"],colorid=c["id"],sizeid=size["id"])
+                                size=next(x for x in d["sizes"] if x["id"]==size["id"])
+                                c=next(x for x in d["colors"] if x["id"]==c["id"] and x["checked"])
+                            except Exception as exc:
+                                LOG.warning("Size selection unconfirmed: %s", type(exc).__name__)
+                                continue
+                        out["rows"][label]=classify(d,c,size)
+                except Exception as exc:
+                    LOG.warning("Color selection unconfirmed: %s", type(exc).__name__)
+                    # A partial or ambiguous color never overwrites its previous
+                    # stock. Recover the next color only from fresh rendered data.
+                    try:
+                        d=await wait_state(page,spec["code"],timeout=3)
+                    except Exception:
+                        break
         return out
     except Exception as exc:
         out["issue"]=f"{type(exc).__name__}: {str(exc)[:120]}"

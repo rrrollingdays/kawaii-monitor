@@ -21,6 +21,7 @@ from html.parser import HTMLParser
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from delist_html_evidence import fetch_evidence, evidence_kind
 from liz_purchase_page import parse_liz_purchase_page
+from variant_removal_guard import absent_rows, formal_round, liz_id, norm
 
 CATEGORY_URLS = [
     "https://www.tokyokawaiilife.jp/fs/lizlisaadmin/c/all-items",
@@ -318,7 +319,8 @@ def parse_product(html):
         color_name = m.group(2).strip()
         if color_name and color_name not in color_images:
             color_images[color_name] = img_url.replace("-ds.", "-pl.")
-    return {"name": name, "number": num, "image": image, "color_images": color_images, "skus": skus, "price_info": price_info}
+    return {"name": name, "number": num, "image": image, "color_images": color_images, "skus": skus, "price_info": price_info,
+            "absence_complete":getattr(skus,"absence_complete",False)}
 
 def fetch_page(url):
     global ACCESS_RESTRICTED
@@ -430,8 +432,7 @@ def merge_observations(previous, current, name):
     verified_v3 = set(previous.get("purchase_controls_v3", []))
     changes = []
     def suffix(k):
-        m = re.search(r'\((\d{3})\)(?:\s*/\s*(.+))?$', k)
-        return (m.group(1),m.group(2) or "Free") if m else None
+        return liz_id(k)
     for key, value in current.items():
         if type(value) is not bool:
             continue
@@ -449,6 +450,58 @@ def merge_observations(previous, current, name):
         verified.add(key); verified_v3.add(key)
     return {"name":name,"skus":before,"purchase_controls_v2":sorted(verified),
             "purchase_controls_v3":sorted(verified_v3)},changes
+
+
+def reconcile_removed_variants(prev,state,pages,listed,confirmed,*,healthy,round_id):
+    """Retain exact buyer-proven history separately from old stock booleans."""
+    prior_counts=prev.get("_variant_absence",{})
+    next_counts={}
+    events=[]
+    for url,info in pages.items():
+        if (not healthy or url not in listed or url in confirmed or
+                not info.get("absence_complete")):
+            continue
+        old=prev.get(url,{})
+        record=state.get(url)
+        if not isinstance(record,dict):continue
+        proven=dict(old.get("variant_proof",{}))
+        current={}
+        labels={}
+        for row in info.get("skus",[]):
+            name=row["name"];key=liz_id(name)
+            if not key or key in current or type(row.get("sold_out")) is not bool:
+                break
+            current[key]=row["sold_out"];labels[key]=name
+        else:
+            if not current:continue
+            # Mere name aliases or size notation changes must not be interpreted
+            # as disappearance. Same official colour-code + size is still present.
+            def descriptive(label):
+                return norm(re.sub(r'\(\d{3}\)', '',label))
+            ambiguous=any(
+                oldkey not in current and any(
+                    descriptive(oldlabel)==descriptive(newlabel) or
+                    oldkey.split("\x1f")[0]==newkey.split("\x1f")[0] and
+                    (not oldkey.split("\x1f")[1].isalpha() or not newkey.split("\x1f")[1].isalpha())
+                    for newkey,newlabel in labels.items())
+                for oldkey,oldlabel in proven.items())
+            counts,removed=absent_rows(proven,record.get("skus",{}),current,
+                                    prior_counts.get(url,{}),round_id,
+                                    healthy=not ambiguous)
+            if counts:next_counts[url]=counts
+            # History of real buyer controls; never copy a bare previous boolean.
+            record["variant_proof"]={**proven,**labels}
+            for identity,label,runs in removed:
+                record["skus"][label]=True
+                events.append({"type":"SOLD_OUT","product_name":info["name"],"sku":label,
+                    "number":info["number"],"url":url,"image":info.get("image",""),
+                    "time":datetime.now().isoformat(),"_absence_runs":runs})
+    # Preserve proof even when ordinary merge or an incomplete page omits it.
+    for url,old in prev.items():
+        if not url.startswith("_") and isinstance(old,dict) and old.get("variant_proof") and url in state:
+            state[url].setdefault("variant_proof",old["variant_proof"])
+    state["_variant_absence"]=next_counts
+    return events
 
 
 # ======================== 主逻辑 ========================
@@ -489,6 +542,7 @@ def main():
     if not product_urls:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
         failed_state = load_state()
+        failed_state["_variant_absence"]={}
         invalidate_round(failed_state, lambda st: failed_state.update(st))
         save_state(failed_state)
         flush_outbox(failed_state)
@@ -500,8 +554,12 @@ def main():
     cursor = prev.get("_cursor", 0)
     if cursor >= len(all_urls):
         cursor = 0
-    batch = all_urls[cursor:cursor + MAX_PER_RUN]
-    next_cursor = cursor + len(batch)
+    priority=[url for url in prev.get("_variant_absence",{}) if url in all_urls]
+    priority.sort(key=lambda u:(-max((len(v) for v in prev["_variant_absence"][u].values()),default=0),u))
+    priority=priority[:min(20,MAX_PER_RUN//2)]
+    regular=all_urls[cursor:cursor + MAX_PER_RUN-len(priority)]
+    batch=list(dict.fromkeys(priority+regular))
+    next_cursor = cursor + len(regular)
     if next_cursor >= len(all_urls):
         next_cursor = 0
     logger.info(f"lizlisa 监控启动: 总 {len(all_urls)} 个，本轮扫 {len(batch)} 个 (从第 {cursor} 个开始)")
@@ -523,6 +581,7 @@ def main():
     new_state = {}
     new_prices = {}
     events = []
+    absence_pages={}
 
     # ===== 全局新品检测：立即处理，不受 cursor 影响 =====
     new_product_urls = set(all_urls) - seen_urls
@@ -538,6 +597,7 @@ def main():
                     continue
                 live_keys.add(url)
                 new_state[url], _ = merge_observations({}, cur, info["name"])
+                absence_pages[url]=info
                 new_prices[url] = info.get("price_info", {})
                 seen_urls.add(url)
                 # 上新通知
@@ -567,6 +627,7 @@ def main():
             if not info["skus"]:
                 continue
             cur = observed_skus(info)
+            absence_pages[url]=info
             changes = []
             if cur:
                 live_keys.add(url)
@@ -626,6 +687,8 @@ def main():
     merged_prices = dict(prev.get("_prices", {}))
     merged_prices.update(new_prices)
     final_state["_prices"] = merged_prices
+    events.extend(reconcile_removed_variants(prev,final_state,absence_pages,set(all_urls),confirmed,
+        healthy=DISCOVERY_COMPLETE and not ACCESS_RESTRICTED,round_id=formal_round()))
     if products_with_skus and DISCOVERY_COMPLETE and not ACCESS_RESTRICTED:
         candidates = {}
         listed = set(all_urls)
