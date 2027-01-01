@@ -1,7 +1,7 @@
 """Actual visible public buyer page variant observers for GRL and Rosé.
 No account, stock interface, checkout, restock request or notification action.
 """
-import json,time
+import json,time,re
 import buyer_page_evidence as m
 from public_buyer_chrome import PublicChrome, AccessRestricted
 
@@ -52,12 +52,25 @@ def grl_observe(chrome,style,route):
             rows.append([orig['colour'],opt['label'].split('/')[0],result,expected])
     return {'style':style,'route':route,'rows':rows}
 
-EXTRA_ROSE = """(() => {
+EXTRA_ROSE = r"""(() => {
  const f=document.querySelector('.variations_form'), vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&!e.closest('[hidden],[aria-hidden=true]');
  const sku=document.querySelector('.product_meta .sku')||document.querySelector('.sku');
+ const strictVis=e=>{
+  if(!e||!e.getClientRects().length||e.getBoundingClientRect().width<=1||e.getBoundingClientRect().height<=1)return false;
+  for(let n=e;n;n=n.parentElement){const s=getComputedStyle(n);if(n.hidden||n.getAttribute('aria-hidden')==='true'||s.display==='none'||['hidden','collapse'].includes(s.visibility)||Number(s.opacity)===0)return false;}
+  return true;
+ };
+ const colourControls=[...(f?.querySelectorAll('.wc-variation-thumbnails-variations-pa_colour [role=button]')||[])].filter(strictVis);
+ const sizeControls=[...(f?.querySelectorAll('.wc-variation-thumbnails-variations-pa_size [role=button]')||[])].filter(strictVis);
+ const values=es=>es.map(e=>e.getAttribute('data-value')).filter(Boolean);
+ const colourOut=values(colourControls.filter(e=>[e.getAttribute('aria-label')||'',e.innerText||''].some(t=>/(?:^|[\s,])Sold\s+out\s*$/i.test(t.trim()))));
+ const strictCartVisible=strictVis(f?.querySelector('button.single_add_to_cart_button'));
+ const sizeControlPresent=!!f?.querySelector('.wc-variation-thumbnails-variations-pa_size,select[name="attribute_pa_size"],input[name="attribute_pa_size"],[data-attribute_name="attribute_pa_size"]');
  return {ready:document.readyState,product:f?.dataset?.product_id,
+ visible_colour_out:colourOut,size_control_present:sizeControlPresent,visible_colour_values:values(colourControls),
+ visible_size_values:values(sizeControls),strict_cart_visible:strictCartVisible,
  variant:f?.querySelector('input.variation_id')?.value||'', sku:sku?.innerText.trim()||'',
- stock:[...document.querySelectorAll('.variations_form .woocommerce-variation-availability,.variations_form p.stock')].filter(vis).map(e=>[e.innerText.trim(),e.className]),
+ stock:[...document.querySelectorAll('.variations_form .woocommerce-variation-availability,.variations_form p.stock')].filter(strictVis).map(e=>[e.innerText.trim(),e.className]),
  onsite_only:(document.querySelector('.summary')?.innerText||document.body?.innerText||'').includes('LUMINE EST現地決済のみ有効'),
  explicit_preorder:/Preorder|予約商品/i.test(document.querySelector('.summary')?.innerText||'')};
 })()"""
@@ -83,38 +96,58 @@ def settle(ch,pid,colour=None,size=None,timeout=18):
     last=None;hits=0;a={}
     while time.monotonic()<end:
         a=rose_read(ch)
+        a['_rose_settled']=False
         c=selected(a,'colours');s=selected(a,'sizes')
         if (a.get('product')==pid and a.get('colours') and a.get('ready')!='loading'
             and (colour is None or c.get('value')==colour)
             and (size is None or s.get('value')==size)):
-            key=(c.get('value'),s.get('value'),a.get('variant'),str(a.get('cart')),str(a.get('stock')),str(a.get('sizes')))
+            key=(c.get('value'),s.get('value'),a.get('variant'),a.get('sku'),
+                 str(a.get('cart')),str(a.get('stock')),str(a.get('sizes')),
+                 str(a.get('colours')),str(a.get('visible_colour_out')),a.get('size_control_present'),
+                 str(a.get('visible_colour_values')),str(a.get('visible_size_values')),a.get('strict_cart_visible'))
             if key==last:hits+=1
             else:last=key;hits=1
-            if hits>=2:return a
+            if hits>=2:
+                a['_rose_settled']=True
+                return a
+        else:
+            # An intervening mismatching/unstable observation is not consecutive evidence.
+            last=None;hits=0
         time.sleep(.35)
     return a
 
 def rose_class(a,pid,colour,size):
     c=selected(a,'colours');s=selected(a,'sizes')
-    if a.get('product')!=pid or c.get('value')!=colour or (size is not None and s.get('value')!=size):
+    if not a.get('_rose_settled') or a.get('product')!=pid or c.get('value')!=colour or (size is not None and s.get('value')!=size):
         return m.UNKNOWN,'selection not settled'
-    if a.get('ready')=='loading':
-        return m.UNKNOWN,'page not settled'
+    if (a.get('ready')!='complete' or a.get('visible_colour_values',[]).count(colour)!=1
+            or (size is not None and a.get('visible_size_values',[]).count(size)!=1)):
+        return m.UNKNOWN,'page or selected visible controls not settled'
+    # The independent strict visibility scan checks all ancestors, including opacity.
+    # Never classify a hidden cart as purchase evidence or a hidden positive conflict.
+    a={**a,'cart':{**a.get('cart',{}),'visible':bool(a.get('cart',{}).get('visible') and a.get('strict_cart_visible'))}}
+    colour_out=bool(c.get('sold_out') or colour in a.get('visible_colour_out',[]))
+    # A whole-colour indicator is not a precise size-level negative. Contradictory
+    # same selected cart also means UNKNOWN, for either a one-size or sized page.
+    if colour_out and rose_cart_enabled(a.get('cart',{})):
+        return m.UNKNOWN,'same selected colour has conflicting visible cart'
+    single_colour_out=colour_out and size is None and a.get('size_control_present') is False and not a.get('sizes')
     if not a.get('variant') or a.get('variant')=='0':
-        if c.get('sold_out') or s.get('sold_out'):
+        if (single_colour_out or s.get('sold_out')) and not rose_cart_enabled(a.get('cart',{})):
             return m.SOLD_OUT,'explicit visible sold-out selection'
         return m.UNKNOWN,'no exact selected variation'
     stock_out=any(('out-of-stock' in str(cls) or '在庫切れ' in text or 'Sold out' in text or '在庫なし' in text) for text,cls in a.get('stock',[]))
     o={**a,'identity_confirmed':True,'expected_colour':colour,'selected_colour':c.get('value'),
        'expected_size':size,'selected_size':s.get('value') if size is not None else None,
-       'colour_sold_out':c.get('sold_out') or stock_out,'size_sold_out':s.get('sold_out')}
+       'colour_sold_out':single_colour_out or stock_out,'size_sold_out':s.get('sold_out')}
     v=m.rose_selected_status(o)
     if v==m.UNKNOWN and (o.get('colour_sold_out') or o.get('size_sold_out')):
         return m.UNKNOWN,'explicit visible Sold out; generic cart contradictory'
     return v,'settled visible buyer selection'
 
 def label(x):
-    return x.get('label','').removesuffix(', Sold out')
+    # Remove only the exact trailing visible status, leaving exact colour/size identity.
+    return re.sub(r'(?:,\s*|\s+)Sold\s+out\s*$','',x.get('label',''),flags=re.I).strip()
 def rose_simple_observe(ch,code,pid):
     """Exact visible single-product form; never treat a missing variant form as sold out."""
     data=ch.cdp.evaluate("""(() => {
@@ -137,6 +170,25 @@ def rose_simple_observe(ch,code,pid):
     return None
 
 
+def rose_cart_enabled(cart):
+    return (cart.get('visible') and cart.get('text')=='マイバッグに入れる'
+            and not cart.get('disabled') and not cart.get('aria_disabled')
+            and not set(cart.get('classes',[])) & {'disabled','wc-variation-selection-needed','wc-variation-is-unavailable'})
+
+def rose_single_colour_out(a,pid,cv):
+    """Only an exact stable one-size public form with same-swatch visible Sold out.
+    Never turn a multi-size colour into individual sold-out SKU rows."""
+    if (not a.get('_rose_settled') or a.get('product')!=pid or a.get('ready')!='complete'
+            or a.get('size_control_present') is not False or a.get('sizes')):
+        return False
+    matching=[c for c in a.get('colours',[]) if c.get('value')==cv]
+    if len(matching)!=1 or a.get('visible_colour_out',[]).count(cv)!=1:
+        return False
+    # The generic cart may belong to a different selected colour. A positive
+    # actual cart for this same colour is conflicting and stays UNKNOWN.
+    c=matching[0]
+    return not (c.get('selected') and a.get('strict_cart_visible') and rose_cart_enabled(a.get('cart',{})))
+
 def rose_observe(ch,code,pid):
     url='https://bunnyapartment.com/product/'+pid+'/'
     page=ch.get(url)
@@ -145,18 +197,20 @@ def rose_observe(ch,code,pid):
         simple=rose_simple_observe(ch,code,pid)
         if simple:return simple
         return {'code':code,'pid':pid,'page_status':page.get('pageStatus'),'error':'no settled exact colour form','sku':a.get('sku')}
+    if not a.get('_rose_settled'):
+        return {'code':code,'pid':pid,'page_status':page.get('pageStatus'),'error':'no settled exact colour form','sku':a.get('sku')}
     rows=[]
     for col in a['colours']:
         cv=col.get('value')
         if not cv:continue
+        if rose_single_colour_out(a,pid,cv):
+            rows.append([label(col),None,m.SOLD_OUT,'stable visible same-colour Sold out on exact one-size product',''])
+            continue
         if not rose_choice(ch,'colour',cv):
             rows.append([label(col),None,m.UNKNOWN,'no buyer-visible colour choice','']);continue
         q=settle(ch,pid,cv,timeout=6)
-        if selected(q,'colours').get('value')!=cv:
-            if col.get('sold_out'):
-                rows.append([label(col),None,m.SOLD_OUT,'visible disabled sold-out colour control',''])
-            else:
-                rows.append([label(col),None,m.UNKNOWN,'colour selection not settled',''])
+        if not q.get('_rose_settled') or selected(q,'colours').get('value')!=cv:
+            rows.append([label(col),None,m.UNKNOWN,'colour selection not settled',''])
             continue
         # If the explicit colour swatch itself is sold out, individual sizes
         # can still be enumerated if present; otherwise use colour-level evidence.
@@ -170,9 +224,10 @@ def rose_observe(ch,code,pid):
             if not rose_choice(ch,'size',sv):
                 rows.append([label(col),label(si),m.UNKNOWN,'no buyer-visible size control','']);continue
             q2=settle(ch,pid,cv,sv,timeout=5)
-            if selected(q2,'sizes').get('value')!=sv and selected(q2,'colours').get('value')==cv and si.get('sold_out'):
-                rows.append([label(col),label(si),m.SOLD_OUT,'visible disabled sold-out size control',''])
-                continue
+            # A stable exact per-size explicit label on the selected exact colour
+            # is already direct evidence; do not treat a failed SELECT as evidence.
+            # If the size cannot be selected, preserve UNKNOWN rather than widen
+            # to the whole colour or trust a stale preceding selected variant.
             st,why=rose_class(q2,pid,cv,sv)
             rows.append([label(col),label(si),st,why,q2.get('sku',''),q2.get('variant','')])
     return {'code':code,'pid':pid,'rows':rows,'whole':m.whole_product_status([r[2] for r in rows])}
