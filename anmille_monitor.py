@@ -99,10 +99,15 @@ def rendered_metadata(doc):
     return meta
 
 def rendered_anmille_product(info,parts):
-    all_skus={};urls=[]
+    all_skus={};urls=[];absence_routes=[]
     for doc in parts:
         meta=rendered_metadata(doc)
         url=doc["url"];urls.append(url)
+        absence_routes.append({"url":url,"keys":sorted(doc["rows"]),
+                               "notice":doc.get("notice",[]),
+                               "eligible":doc.get("absence_eligible") is True
+                                and doc.get("complete") is True
+                                and doc.get("brand")==BRAND and doc.get("code")==info["code"]})
         if set(doc["rows"])!=set(meta):
             raise RenderUnknown("rendered SKU and metadata identity mismatch")
         for k,row in doc["rows"].items():
@@ -113,13 +118,27 @@ def rendered_anmille_product(info,parts):
             v={"label":row["color_name"]+"("+cc+") / "+sn,"color":cc,"size":sn,"state":state,
                "price":m["price"],"original":m["original"],"opens_at_jst":row["opens_at_jst"],
                "shipping":m["shipping"],"url":url}
+            if absence_routes[-1]["eligible"]:
+                v["buyer_verified"]=True
             if k in all_skus:
                 if {x:y for x,y in all_skus[k].items() if x!="url"}!={x:y for x,y in v.items() if x!="url"}:
                     raise RenderUnknown("conflicting rendered SKU route")
                 continue
             all_skus[k]=v
     if not all_skus:raise RenderUnknown("no rendered SKUs")
-    return {"code":info["code"],"name":info["name"],"url":urls[0],"urls":urls,"image":info["image"],"skus":all_skus}
+    result={"code":info["code"],"name":info["name"],"url":urls[0],"urls":urls,"image":info["image"],"skus":all_skus}
+    expected_routes={BASE+"/item/detail/"+route+"?menu_store_id=3":set(cols)
+                     for route,cols in info.get("routes",{}).items()}
+    if (expected_routes and len(urls)==len(set(urls))
+            and set(urls)==set(expected_routes)
+            and all(r["eligible"] for r in absence_routes)
+            and all(expected_routes[r["url"]].issubset({doc["rows"][k]["color_code"] for k in r["keys"]})
+                    for r,doc in zip(absence_routes,parts))):
+        result["sku_absence_evidence"]={"complete":True,
+          "routes":[{"url":r["url"],"keys":r["keys"],"notice":r["notice"]} for r in sorted(absence_routes,key=lambda r:r["url"])],
+          "catalog_colors":{u:sorted(cols) for u,cols in sorted(expected_routes.items())},
+          "keys":sorted(all_skus)}
+    return result
 
 def scan_items(catalog):
     return asyncio.run(scan_rendered_catalog("An MILLE",catalog,rendered_anmille_product))
@@ -170,7 +189,7 @@ def changes(prev,cur,was_delisted=False):
                          labels=[cur["skus"][k]["label"] for k in keys],old_price=p0,new_price=p1))
     return out
 
-def valid_pending(e,current,delisted):
+def valid_pending(e,current,delisted,confirmed_missing=None):
     if e["type"]=="DELISTED": return e["code"] in delisted
     cur=current.get(e["code"])
     if e["code"] in delisted: return False
@@ -180,7 +199,8 @@ def valid_pending(e,current,delisted):
     if kind=="NEW_SKU": return True if k in cur["skus"] else None
     if kind in ("SALE","PRICE_UP"):
         return all(cur["skus"].get(x,{}).get("price")==e["new_price"] for x in e["keys"])
-    if k not in cur["skus"]: return None
+    if k not in cur["skus"]:
+        return True if kind=="SOLD_OUT" and (e["code"],k) in (confirmed_missing or set()) else None
     return cur["skus"].get(k,{}).get("state")=={"SOLD_OUT":"OUT","RESTOCK":"OK","OPEN":"OK","UPCOMING":"UPCOMING"}[kind]
 
 def event_id(e):
@@ -219,12 +239,58 @@ def load():
     if not os.path.exists(STATE): return {}
     with open(STATE,encoding="utf-8") as f: return json.load(f)
 
-def reconcile(prev,catalog,current,errors,absent=absent_confirmation):
+def reconcile_missing_skus(before,p,catalog_info,counts,round_id,previous_round,healthy):
+    """Preserve old exact identities until 3 distinct fully healthy matching scans.
+    No new IDs, API stock, additional site requests, or whole-colour inference.
+    """
+    missing={};next_counts={};confirmed=set();events=[]
+    if not before:return missing,next_counts,confirmed,events
+    proof=p.get("sku_absence_evidence",{})
+    routes={BASE+"/item/detail/"+route+"?menu_store_id=3":sorted(set(cols))
+            for route,cols in catalog_info.get("routes",{}).items()}
+    actual_urls={r.get("url") for r in proof.get("routes",[])}
+    old_urls=set(before.get("urls") or [before.get("url")])
+    healthy=(healthy and bool(round_id) and p.get("code")==before.get("code")==catalog_info.get("code")
+             and proof.get("complete") is True and bool(routes)
+             and proof.get("catalog_colors")==routes and actual_urls==set(routes)
+             and old_urls.issubset(actual_urls)
+             and proof.get("keys")==sorted(p.get("skus",{}))
+             and bool(p.get("skus"))
+             and all(v.get("buyer_verified") is True and v.get("state") in ("OK","OUT")
+                     and not v.get("opens_at_jst") for v in p["skus"].values()))
+    signature=json.dumps(proof,ensure_ascii=False,sort_keys=True,separators=(",",":")) if healthy else ""
+    for key,row in before.get("skus",{}).items():
+        if key in p["skus"]:continue
+        stale=dict(row,missing=True)
+        missing[key]=stale
+        if (not healthy or row.get("buyer_verified") is not True or row.get("state") not in ("OK","OUT")
+                or row.get("opens_at_jst") or not row.get("label") or not row.get("color")
+                or not row.get("size") or not key.startswith(str(row["color"])+"-")
+                or row.get("url") not in actual_urls):
+            continue
+        old_count=counts.get(key,{})
+        same=old_count.get("signature")==signature
+        if same and old_count.get("round")==round_id:
+            streak=min(3,int(old_count.get("streak",0)))
+        elif same and old_count.get("round")==previous_round and previous_round!=round_id:
+            streak=min(3,int(old_count.get("streak",0))+1)
+        else: streak=1
+        next_counts[key]={"streak":streak,"round":round_id,"signature":signature}
+        if streak<3:continue
+        stale["state"]="OUT";stale["missing_confirmed"]=True
+        confirmed.add((p["code"],key))
+        if row["state"]=="OK":
+            events.append(event("SOLD_OUT",dict(p,skus={key:stale}),key))
+    return missing,next_counts,confirmed,events
+
+def reconcile(prev,catalog,current,errors,absent=absent_confirmation,*,round_id=None):
     first=not prev.get("goods")
     old=prev.get("goods",{})
     seen=set(prev.get("seen",old))
     goods=dict(old); counts=dict(prev.get("absent_count",{})); delisted=set(prev.get("delisted",[]))
-    ev=[]
+    ev=[];sku_counts={};confirmed_missing=set()
+    previous_round=prev.get("sku_absence_round")
+    full_round=not errors and set(current)==set(catalog)
     if any("scan stopped safely" in x or "HTTP 429" in x or "HTTP 403" in x for x in errors.values()) or len(current)<max(10,int(len(catalog)*.85)) or (old and len(catalog)<len(prev.get("last_catalog",catalog))*.75):
         raise ValueError("coverage too low: no state/notifications")
     for c,p in current.items():
@@ -233,9 +299,14 @@ def reconcile(prev,catalog,current,errors,absent=absent_confirmation):
         before=old.get(c)
         if not first and (c not in seen or before):
             ev.extend(changes(before,p,was_delisted))
-        # A disappeared individual SKU is unknown, not zero. Keep exact old label as history.
+        # Retain exact historical identifiers. Only the separate strict,
+        # confirmed absence guard can emit a stock change for a missing row.
         if before:
-            missing={k:dict(v,missing=True) for k,v in before["skus"].items() if k not in p["skus"]}
+            missing,counts_for_code,confirmed,new_events=reconcile_missing_skus(
+                before,p,catalog.get(c,{}),prev.get("sku_absent_count",{}).get(c,{}),
+                round_id,previous_round,full_round and not was_delisted)
+            if counts_for_code:sku_counts[c]=counts_for_code
+            confirmed_missing.update(confirmed);ev.extend(new_events)
             goods[c]=dict(p,urls=sorted(set(before.get("urls") or [before["url"]])|set(p.get("urls") or [p["url"]])),skus={**missing,**p["skus"]})
         else: goods[c]=p
     # Only absent from a fully validated catalog and explicitly removed detail/search in 3 rounds.
@@ -253,12 +324,13 @@ def reconcile(prev,catalog,current,errors,absent=absent_confirmation):
     ready={}; waiting=[]
     if not first:
         for e in prev.get("pending",[]):
-            v=valid_pending(e,current,delisted)
+            v=valid_pending(e,current,delisted,confirmed_missing)
             if v is None: waiting.append(e)
             elif v: ready[event_id(e)]=e
         for e in ev: ready[event_id(e)]=e
     return {"goods":goods,"seen":sorted(seen),"absent_count":counts,"delisted":sorted(delisted),
-            "last_catalog":sorted(catalog),"pending":waiting+list(ready.values())}, waiting, list(ready.values())
+            "last_catalog":sorted(catalog),"pending":waiting+list(ready.values()),
+            "sku_absent_count":sku_counts,"sku_absence_round":round_id}, waiting, list(ready.values())
 
 def main():
     if "--rendered-audit" in sys.argv:
@@ -282,19 +354,20 @@ def main():
             raise RuntimeError("test email rejected")
         log.info("AN MILLE test email accepted");return
     prev=load()
+    scan_round_id=datetime.now(JST).isoformat()
     try: catalog,cards=discover(lambda url:fetch_html(url,retries=1))
     except Exception:
         # An invalid whole round breaks consecutive absence evidence; never emit or update SKU.
         if prev:
-            prev["absent_count"]={};save(prev)
+            prev["absent_count"]={};prev["sku_absent_count"]={};save(prev)
         raise
     try:current,errors=scan_items(catalog)
     except Exception:
-        if prev:prev["absent_count"]={};save(prev)
+        if prev:prev["absent_count"]={};prev["sku_absent_count"]={};save(prev)
         raise
-    try: state,waiting,ready=reconcile(prev,catalog,current,errors)
+    try: state,waiting,ready=reconcile(prev,catalog,current,errors,round_id=scan_round_id)
     except Exception:
-        if prev: prev["absent_count"]={};save(prev)
+        if prev: prev["absent_count"]={};prev["sku_absent_count"]={};save(prev)
         raise
     # Persist pending before notifications; first-run stays silent.
     summary={"at":datetime.now(JST).isoformat(),"cards":cards,"catalog_products":len(catalog),"parsed":len(current),
