@@ -21,6 +21,7 @@ from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalid
 from buyer_headless_adapters import rose_observe
 from public_buyer_chrome import PublicChrome, PublicChromeBatch, TransportLost, AccessRestricted
 from buyer_page_evidence import BUYABLE, PREORDER, SOLD_OUT, UNKNOWN
+from rendered_variant_guard import KEY as VARIANT_GUARD, formal_run, priorities, batch_plan, advance, mark_delivered
 from html import escape
 
 SHOP = "https://bunnyapartment.com"
@@ -510,7 +511,7 @@ def save_state(state):
     os.replace(tmp,STATE_FILE)
 
 
-def scoped_buyer_observations(raw_products, previous, cursor):
+def scoped_buyer_observations(raw_products, previous, cursor, priority=()):
     # Preserve original full brand catalogue and historical inventory scope.
     # Woo metadata only discovers public routes; never use its availability.
     routes={}
@@ -529,11 +530,11 @@ def scoped_buyer_observations(raw_products, previous, cursor):
     # One isolated browser; rotating coverage rather than hammering the entire
     # brand at once. Unknown/out-of-batch SKUs retain their previous state.
     limit=max(1,min(150,int(os.environ.get("ROSE_BUYER_BATCH","100"))))
-    batch=ordered[start:start+limit]
+    batch=batch_plan(ordered,start,limit,priority)
     actual={};restricted=False;processed=0
     try:
         with PublicChromeBatch(PublicChrome) as ch:
-            for pid in batch:
+            for pid,advance_cursor in batch:
                 code=routes[pid]
                 try:
                     obs=ch.observe(rose_observe,code,pid)
@@ -543,7 +544,7 @@ def scoped_buyer_observations(raw_products, previous, cursor):
                 except TransportLost:
                     restricted=True;logger.warning("Rosé本地浏览器传输中断，停止本批");break
                 except Exception as exc:logger.warning("Rosé实际商品页未知 %s: %s",code,exc)
-                processed+=1
+                processed=max(processed,advance_cursor)
                 time.sleep(.8)
     except Exception as exc:
         restricted=True;logger.warning("Rosé实际买家浏览器无法继续，保留旧库存: %s",exc)
@@ -587,7 +588,9 @@ def merge_actual_variants(old, observation, product_code):
     stock=old.get("in_stock")
     if base_scope:
         whole=observation.get("whole")
-        if whole in (BUYABLE,PREORDER,SOLD_OUT):stock=whole in (BUYABLE,PREORDER)
+        if whole in (BUYABLE,PREORDER,SOLD_OUT):
+            unresolved=any(v.get("in_stock") is True for v in variants.values())
+            if whole!=SOLD_OUT or not unresolved:stock=whole in (BUYABLE,PREORDER)
     return variants,stock,changes
 
 
@@ -628,7 +631,10 @@ def main():
 
     start_cursor=prev.get("_buyer_cursor",0)
     if not prev.get("_buyer_transport_v2"):start_cursor=max(0,int(start_cursor)-max(1,min(150,int(os.environ.get("ROSE_BUYER_BATCH","100")))))
-    buyer_actual,buyer_cursor,buyer_restricted=scoped_buyer_observations(raw_products,product_states,start_cursor)
+    run_no=formal_run(os.environ)
+    guard_previous=prev.get(VARIANT_GUARD,{})
+    priority=priorities(guard_previous,run_no,max(1,min(150,int(os.environ.get('ROSE_BUYER_BATCH','100')))))
+    buyer_actual,buyer_cursor,buyer_restricted=scoped_buyer_observations(raw_products,product_states,start_cursor,priority)
     current = {}
     events = []
     old_delisted = confirmed_keys(prev)
@@ -723,6 +729,15 @@ def main():
     final_state["_seen"] = sorted(seen)
     final_state["_buyer_cursor"] = buyer_cursor
     final_state["_buyer_transport_v2"] = True
+    owners={pid:str(o.get("sku") or "").strip().upper() for pid,o in product_states.items()}
+    owners.update({str(p.get("id")):str(p.get("sku") or "").strip().upper() for p in raw_products})
+    from collections import Counter
+    owner_count=Counter(owners.values())
+    unique={pid for pid in present_ids if owners.get(pid) and owner_count[owners[pid]]==1}
+    scopes={pid:{**obs.get("variant_scope",{}),"owner":owners.get(pid)}
+            for pid,obs in buyer_actual.items() if pid in unique}
+    history,removed=advance(guard_previous,scopes,run_no,healthy=not buyer_restricted,unique_routes=unique,run_id=os.environ.get('GITHUB_RUN_ID'))
+    final_state[VARIANT_GUARD]=history
     if "--dry-run" in sys.argv:
         for event in events:
             logger.info("DRY RUN %s: %s", event["type"], stock_subject(event))
@@ -739,6 +754,24 @@ def main():
     save_state(final_state)
     if not is_baseline:
         flush_buyer_outbox(final_state)
+        fresh=[]
+        for pid,label,identity in removed:
+            item=final_state.get(pid,{})
+            vid,sep,sku=identity.partition("|")
+            old=item.get("variants",{}).get(vid)
+            if not sep or not old or old.get("sku")!=sku or old.get("label")!=label:continue
+            if old.get("in_stock") is False:
+                mark_delivered(history,pid,label,identity,run_no);continue
+            if old.get("in_stock") is not True:continue
+            event=variant_event(item,owners[pid],PRODUCT_URL_TEMPLATE.format(pid),{**old,"in_stock":False},old)
+            if event:fresh.append((pid,label,identity,vid,event))
+        # A failed removal alert is never retried blindly; the same exact absence
+        # must be freshly proven on a subsequent consecutive formal round.
+        if fresh and "SOLD_OUT" in notify_events([row[4] for row in fresh]):
+            for pid,label,identity,vid,event in fresh:
+                if mark_delivered(history,pid,label,identity,run_no):
+                    final_state[pid]["variants"][vid]["in_stock"]=False
+        if removed:save_state(final_state)
     logger.info(f"状态已保存（共 {len(final_state) - 1} 个商品，已见 {len(seen)} 个）")
 
 if __name__ == "__main__":
