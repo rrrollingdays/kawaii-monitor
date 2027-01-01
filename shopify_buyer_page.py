@@ -103,14 +103,41 @@ ROWS_JS = r"""
     document.querySelectorAll('button.js-open-buy-buttons-variant').forEach(e=>{if(vis(e)) dateScopes.push(norm(e.innerText));});
     document.querySelectorAll('time, .product-variants').forEach(e=>{if(vis(e)) dateScopes.push(e.innerText.slice(0,3500));});
   } else if (brand==='chalmiere') {
-    document.querySelectorAll('.cartBox_Right').forEach(e=>{
-      if(!vis(e)) return;
-      const box=e.closest('.cartBox_flexBox');
-      const colorNode=box?.closest('.multiVariation__inner')?.querySelector('.variationName');
-      const sizeNode=box?.querySelector('._valText');
-      const color=text(colorNode),size=text(sizeNode);
-      rows.push({label:color&&size?color+' / '+size:'',id:e.querySelector('input[id$="hfVariationId"]')?.value||'',
-                 text:text(box),actions:controls(e,'a[id$="lbCartAddVariationList"],a,button')});
+    // A sold-out variation may have visible center stock text but an empty,
+    // zero-size right column. Read the full public purchase row instead.
+    const buyerRows=[...document.querySelectorAll('.cartBox .multiVariation__inner .cartBox_flexBox')].filter(vis);
+    const visibleWords=e=>{
+      if(!vis(e)) return '';
+      const words=[];
+      const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);
+      for(let node=walker.nextNode();node;node=walker.nextNode()){
+        if(vis(node.parentElement)) words.push(node.nodeValue);
+      }
+      return norm(words.join(' '));
+    };
+    const productCode=location.pathname.match(/\/brandproduct\/chalmiere\/0\/([^/]+)\//i)?.[1]||'';
+    const belongs=id=>Boolean(productCode&&id&&id.toUpperCase().startsWith(productCode.toUpperCase())&&/^\d+$/.test(id.slice(productCode.length)));
+    const identityRows=buyerRows.map(box=>{
+      const variant=box.closest('.multiVariation__inner');
+      const outerId=variant?.id||'';
+      // Different sizes can share a color container. Use the row's exact variation
+      // identity (not inventory); the outer ID is a fallback only for one purchase row.
+      const innerIds=[...box.querySelectorAll('input[id$="hfVariationId"]')].map(e=>e.value||'');
+      const single=Boolean(variant&&variant.querySelectorAll('.cartBox_flexBox').length===1);
+      const inner=innerIds.length===1?innerIds[0]:'';
+      const conflicting=innerIds.length>1||(innerIds.length===1&&!inner)||Boolean(single&&outerId&&inner&&outerId!==inner);
+      const id=conflicting?'':(inner||(single?outerId:''));
+      return {box,variant,id:belongs(id)?id:''};
+    });
+    identityRows.forEach(({box,variant,id})=>{
+      const color=visibleWords(variant?.querySelector('.variationName'));
+      const size=visibleWords(box.querySelector('._valText'));
+      const label=color&&size?color+' / '+size:'';
+      // Duplicate, missing or disagreeing row identities never produce stock changes.
+      const valid=Boolean(label&&id&&identityRows.filter(x=>x.id===id).length===1);
+      const actionNodes=[...box.querySelectorAll('.cartBox_Right a,.cartBox_Right button')].filter(vis);
+      rows.push({label,id:valid?id:'',text:valid?visibleWords(box.querySelector('._stockText')):'',
+                 actions:valid?actionNodes.map(e=>({...control(e),label:visibleWords(e)})):[]});
     });
     document.querySelectorAll('time').forEach(e=>{if(vis(e)) dateScopes.push(e.parentElement.innerText.slice(0,300));});
   }
@@ -287,7 +314,7 @@ def probe(page, brand, url, expected_labels=None):
             page.locator(".product-variants .variant-row:visible").first.wait_for(timeout=12000)
         else:
             selector={"pium":'[id^="ProductInfo-"] wl-variant-list-selector form[action="/cart/add"]:visible',
-                      "bubbles":".variant-option:visible","andmary":".variant-option:visible","chalmiere":".cartBox_Right:visible"}[brand]
+                      "bubbles":".variant-option:visible","andmary":".variant-option:visible","chalmiere":".cartBox .multiVariation__inner .cartBox_flexBox:visible"}[brand]
             page.locator(selector).first.wait_for(timeout=12000)
         # Two independently evaluated rendered snapshots must agree; never interpret transient initial text.
         page.wait_for_timeout(1800)
