@@ -175,6 +175,12 @@ async def read_rendered(page, url: str, brand: str, code: str, metadata=False) -
     second_v=classify(second,brand,code)
     if first_v["rows"]!=second_v["rows"]:raise RenderUnknown("buyer controls changed during read")
     if metadata:
+        # AN MILLE's absence evidence additionally requires the same visible
+        # sale notice in both independently read modal snapshots. Evelyn does
+        # not request metadata, and its behavior is unchanged.
+        second_v["absence_eligible"]=(first_v.get("notice")==second_v.get("notice")
+                                      and first_v.get("complete") is True
+                                      and second_v.get("complete") is True)
         # Metadata (prices, IDs, shipping) only; never use these scripts for stock.
         second_v['metadata_html']=await page.content()
     return second_v
