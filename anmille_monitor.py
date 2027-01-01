@@ -239,6 +239,27 @@ def load():
     if not os.path.exists(STATE): return {}
     with open(STATE,encoding="utf-8") as f: return json.load(f)
 
+def formal_round_from_env(env):
+    """Use only the formal main workflow's stable ID/sequence, never wall clock."""
+    if (env.get("GITHUB_ACTIONS")!="true" or env.get("GITHUB_WORKFLOW")!="AN MILLE Monitor"
+            or env.get("GITHUB_REF")!="refs/heads/main"
+            or env.get("GITHUB_EVENT_NAME") not in ("schedule","workflow_dispatch")):
+        return None
+    rid=env.get("GITHUB_RUN_ID",""); number=env.get("GITHUB_RUN_NUMBER","")
+    if not isinstance(rid,str) or not isinstance(number,str) or not rid.isdigit() or not number.isdigit():
+        return None
+    if int(rid)<1 or int(number)<1:return None
+    return {"id":rid,"number":int(number)}
+
+def valid_formal_round(value):
+    return (isinstance(value,dict) and isinstance(value.get("id"),str)
+            and value["id"].isdigit() and int(value["id"])>0
+            and type(value.get("number")) is int and value["number"]>0)
+
+def follows_formal_round(current,prior):
+    if not valid_formal_round(current) or not valid_formal_round(prior):return False
+    return current["id"]!=prior["id"] and current["number"]==prior["number"]+1
+
 def reconcile_missing_skus(before,p,catalog_info,counts,round_id,previous_round,healthy):
     """Preserve old exact identities until 3 distinct fully healthy matching scans.
     No new IDs, API stock, additional site requests, or whole-colour inference.
@@ -250,7 +271,7 @@ def reconcile_missing_skus(before,p,catalog_info,counts,round_id,previous_round,
             for route,cols in catalog_info.get("routes",{}).items()}
     actual_urls={r.get("url") for r in proof.get("routes",[])}
     old_urls=set(before.get("urls") or [before.get("url")])
-    healthy=(healthy and bool(round_id) and p.get("code")==before.get("code")==catalog_info.get("code")
+    healthy=(healthy and valid_formal_round(round_id) and p.get("code")==before.get("code")==catalog_info.get("code")
              and proof.get("complete") is True and bool(routes)
              and proof.get("catalog_colors")==routes and actual_urls==set(routes)
              and old_urls.issubset(actual_urls)
@@ -258,6 +279,9 @@ def reconcile_missing_skus(before,p,catalog_info,counts,round_id,previous_round,
              and bool(p.get("skus"))
              and all(v.get("buyer_verified") is True and v.get("state") in ("OK","OUT")
                      and not v.get("opens_at_jst") for v in p["skus"].values()))
+    if valid_formal_round(round_id) and valid_formal_round(previous_round):
+        if ((round_id["id"]==previous_round["id"]) != (round_id["number"]==previous_round["number"]) or round_id["number"]<previous_round["number"]):
+            healthy=False
     signature=json.dumps(proof,ensure_ascii=False,sort_keys=True,separators=(",",":")) if healthy else ""
     for key,row in before.get("skus",{}).items():
         if key in p["skus"]:continue
@@ -270,13 +294,14 @@ def reconcile_missing_skus(before,p,catalog_info,counts,round_id,previous_round,
             continue
         old_count=counts.get(key,{})
         same=old_count.get("signature")==signature
-        if same and old_count.get("round")==round_id:
+        duplicate=same and old_count.get("round")==round_id
+        if duplicate:
             streak=min(3,int(old_count.get("streak",0)))
-        elif same and old_count.get("round")==previous_round and previous_round!=round_id:
+        elif same and old_count.get("round")==previous_round and follows_formal_round(round_id,previous_round):
             streak=min(3,int(old_count.get("streak",0))+1)
         else: streak=1
         next_counts[key]={"streak":streak,"round":round_id,"signature":signature}
-        if streak<3:continue
+        if streak<3 or duplicate:continue
         stale["state"]="OUT";stale["missing_confirmed"]=True
         confirmed.add((p["code"],key))
         if row["state"]=="OK":
@@ -354,20 +379,20 @@ def main():
             raise RuntimeError("test email rejected")
         log.info("AN MILLE test email accepted");return
     prev=load()
-    scan_round_id=datetime.now(JST).isoformat()
+    scan_round_id=formal_round_from_env(os.environ)
     try: catalog,cards=discover(lambda url:fetch_html(url,retries=1))
     except Exception:
         # An invalid whole round breaks consecutive absence evidence; never emit or update SKU.
         if prev:
-            prev["absent_count"]={};prev["sku_absent_count"]={};save(prev)
+            prev["absent_count"]={};prev["sku_absent_count"]={};prev["sku_absence_round"]=None;save(prev)
         raise
     try:current,errors=scan_items(catalog)
     except Exception:
-        if prev:prev["absent_count"]={};prev["sku_absent_count"]={};save(prev)
+        if prev:prev["absent_count"]={};prev["sku_absent_count"]={};prev["sku_absence_round"]=None;save(prev)
         raise
     try: state,waiting,ready=reconcile(prev,catalog,current,errors,round_id=scan_round_id)
     except Exception:
-        if prev: prev["absent_count"]={};prev["sku_absent_count"]={};save(prev)
+        if prev: prev["absent_count"]={};prev["sku_absent_count"]={};prev["sku_absence_round"]=None;save(prev)
         raise
     # Persist pending before notifications; first-run stays silent.
     summary={"at":datetime.now(JST).isoformat(),"cards":cards,"catalog_products":len(catalog),"parsed":len(current),
