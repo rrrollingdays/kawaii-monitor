@@ -6,7 +6,7 @@ from liz_purchase_page import Tree
 def has(n,c):
     return c in (n.attrs.get("class") or "").split()
 
-def parse_amerge_purchase_page(html,gid):
+def parse_amerge_purchase_page(html,gid,evidence=None):
     if not re.fullmatch(r"g\d{16}",gid or ""):return "",[]
     code=gid[1:13];tree=Tree();tree.feed(html)
     identity=[n.text().strip().lstrip("：:").strip() for n in tree.root.descendants("dd") if n.attrs.get("id")=="spec_goods" and n.visible()]
@@ -57,4 +57,15 @@ def parse_amerge_purchase_page(html,gid):
             if not bad and len(notes)==1 and not buys and negative and not positive:value=False;variant=next(iter(notes))
             key=f"{size}_{colour}"
             results[key]={"name":key,"colour":colour,"size":size,"buyable": value,"variant":variant,"label":label} if key not in results else {"name":key,"colour":colour,"size":size,"buyable":None,"variant":"","label":"conflict"}
+    if evidence is not None:
+        relevant=[n for n in tree.root.descendants("div")
+                  if has(n,"block-color-size-with-cart--size-item-term")]
+        vals=list(results.values())
+        complete=(bool(relevant) and len(relevant)==len(vals)
+                  and all(n.visible() for n in relevant)
+                  and all(type(r["buyable"]) is bool and r["variant"] and r["name"] for r in vals)
+                  and len({r["variant"] for r in vals})==len(vals))
+        evidence.update({"healthy":bool(complete),
+                         "present":{r["name"]:r["variant"] for r in vals} if complete else {},
+                         "observed":{r["name"]:r["variant"] for r in vals if type(r["buyable"]) is bool and r["variant"]}})
     return code,list(results.values())
