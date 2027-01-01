@@ -62,6 +62,14 @@ ROWS_JS = r"""
        &&getComputedStyle(e).pointerEvents !== 'none' && !e.closest('[inert]')});
   const controls = (e, q) => [...e.querySelectorAll(q)].filter(vis).map(control);
   const rows = [];
+  const rowSelectors={
+    pium:'[id^="ProductInfo-"] wl-variant-list-selector form[action="/cart/add"]',
+    bubbles:'.variant > .variant-option, .variant-option[data-variant-id]',
+    andmary:'.variant > .variant-option, .variant-option[data-variant-id]',
+    darich:'.product-variants .variant-row[data-variant-id]',
+    chalmiere:'.cartBox .multiVariation__inner .cartBox_flexBox'
+  };
+  const allPurchaseRows=[...document.querySelectorAll(rowSelectors[brand]||'.__no_rows')];
   const dateScopes = [];
   if (brand==='pium') {
     document.querySelectorAll('[id^="ProductInfo-"] wl-variant-list-selector form[action="/cart/add"]').forEach(e => {
@@ -142,7 +150,8 @@ ROWS_JS = r"""
     document.querySelectorAll('time').forEach(e=>{if(vis(e)) dateScopes.push(e.parentElement.innerText.slice(0,300));});
   }
   const heading=[...document.querySelectorAll(brand==='chalmiere'?'h3.productName':'h1')].find(e=>vis(e)&&text(e));
-  return {rows, heading:text(heading), dates:dateScopes, body:document.body.innerText.slice(0,15000), title:document.title};
+  return {rows, heading:text(heading), dates:dateScopes, body:document.body.innerText.slice(0,15000), title:document.title,
+    completeRowSet:allPurchaseRows.length>0 && allPurchaseRows.length===rows.length && allPurchaseRows.every(vis)};
 }
 """
 def normalize(value):
@@ -251,6 +260,9 @@ class Observation:
     identities: dict = field(default_factory=dict)
     heading: str = ""
     launch_at: str = ""
+    actual_rows: dict = field(default_factory=dict)
+    complete_rows: bool = False
+    confirmed_absences: dict = field(default_factory=dict)
 
 def exact_route(brand,url,final):
     a,b=urlsplit(url),urlsplit(final)
@@ -276,6 +288,22 @@ def normalize_pium_beauty_snapshot(snapshot, url):
     r["label"]=PIUM_BEAUTY_LABEL
     return True
 
+
+def complete_actual_row_set(a,b):
+    """An absence claim requires all raw purchase rows, exact unique identities
+    and classified actual controls, not just the subset that parsed successfully."""
+    actual=classify_snapshot(b,None)
+    raw_ids=[str(r.get("id") or "") for r in b["rows"]]
+    raw_labels=[str(r.get("label") or "") for r in b["rows"]]
+    complete=bool(a.get("completeRowSet") and b.get("completeRowSet") and raw_ids
+                  and a.get("heading") and a.get("heading")==b.get("heading")
+                  and a.get("rows")==b.get("rows")
+                  and all(raw_ids) and all(raw_labels)
+                  and len(set(raw_ids))==len(raw_ids)
+                  and len(set(map(normalized_label,raw_labels)))==len(raw_labels)
+                  and len(actual)==len(raw_labels)
+                  and all(status in ("BUYABLE","PREORDER","SOLD_OUT") for status in actual.values()))
+    return ({label:vid for label,vid in zip(raw_labels,raw_ids)} if complete else {},complete)
 
 def probe(page, brand, url, expected_labels=None):
     """Open only the exact public buyer page. Darich only opens its selector modal."""
@@ -327,7 +355,7 @@ def probe(page, brand, url, expected_labels=None):
         if not a.get("heading") or a["heading"]!=b.get("heading") or a["rows"]!=b["rows"] or launch_date(a["dates"],datetime.now(JST))!=launch_date(b["dates"],datetime.now(JST)):
             return Observation(url,"UNKNOWN",{},"unsettled or ambiguous purchase UI")
         if brand=="pium" and url in PIUM_BEAUTY_ROUTES:
-            if not normalize_pium_beauty_snapshot(b,url):
+            if not normalize_pium_beauty_snapshot(a,url) or not normalize_pium_beauty_snapshot(b,url):
                 return Observation(url,"UNKNOWN",{},"unconfirmed pinned beauty buyer identity")
             expected_labels=[PIUM_BEAUTY_LABEL]
         skus=classify_snapshot(b,expected_labels)
@@ -336,8 +364,9 @@ def probe(page, brand, url, expected_labels=None):
         by_label={normalized_label(r.get("label")):str(r.get("id") or "") for r in b["rows"] if r.get("label")}
         ids={sku:by_label.get(normalized_label(sku),"") for sku,status in skus.items() if status!="UNKNOWN"}
         date=launch_date(b.get("dates",[]),datetime.now(JST))
+        rows,complete=complete_actual_row_set(a,b)
         return Observation(url,"LIVE",skus,"stable rendered purchase controls",ids,b["heading"],
-                           date.isoformat() if date else "")
+                           date.isoformat() if date else "",rows,complete)
     except Exception as exc:
         return Observation(url,"UNKNOWN",{},f"{type(exc).__name__}: {str(exc)[:150]}")
 
@@ -497,6 +526,12 @@ def select_render_targets(brand, previous, catalog, *, max_targets=48):
             urgent.append(e["url"])
     urgent=list(dict.fromkeys(urgent))
     urgent.sort(key=lambda u:(attempts.get(u,0),u))
+    # Active per-SKU disappearance candidates share the existing bounded urgent slice.
+    for url, records in schedule.get("sku_absence",{}).get("records",{}).items():
+        if url in targets and any(0 < x.get("count",0) < 3 for x in records.values()):
+            urgent.append(url)
+    urgent=list(dict.fromkeys(urgent))
+    urgent.sort(key=lambda u:(attempts.get(u,0),u))
     # Include every known URL alias with an active withdrawal streak.
     if brand in ("pium","bubbles"):
         from shopify_delist import product_code
@@ -598,7 +633,45 @@ def monitor_render_round(brand, previous, catalog, *, max_targets=48, budget_sec
             finally:
                 context.close()
                 browser.close()
-    total_urls=set(state_targets(brand,previous))|{u for u in catalog if not excluded_test_route(brand,u)}
+    # A missing row is not a visible SOLD_OUT button. Count it independently
+    # only from complete actual row sets, in consecutive distinct formal runs.
+    from sku_absence_guard import advance_variant_absence, formal_workflow_run
+    from shopify_delist import product_code
+    historical=state_targets(brand,previous)
+    targets_all=set(historical)|set(catalog)
+    targets_all={u for u in targets_all if not excluded_test_route(brand,u)}
+    def code_of(u):
+        if brand=="chalmiere":
+            return u.rstrip("/").rsplit("/",1)[-1].upper()
+        return product_code(u,brand in ("pium","bubbles"))
+    grouped={}
+    for u in targets_all:
+        grouped.setdefault(code_of(u),[]).append(u)
+    aliases={u:grouped[code_of(u)] for u in targets_all}
+    samples={}
+    for u,o in observations.items():
+        # The catalogue corroborates current variant identity only, never stock.
+        # A missing or stale catalogue row list is insufficient for Shopify's
+        # full-set proof. Chalmiere has no catalogue labels, so uses its full
+        # stable visible row set and a genuine exact product in the catalogue.
+        names=catalog.get(u,[])
+        complete=(u in catalog and o.page=="LIVE" and o.complete_rows and
+                  (brand=="chalmiere" or bool(names) and
+                   len(names)==len(o.actual_rows) and
+                   {normalized_label(x) for x in names}=={normalized_label(x) for x in o.actual_rows}))
+        # Map existing exact historical label spelling, if normalization is unique.
+        pres={}
+        for label,vid in o.actual_rows.items():
+            matching=[old for old in historical.get(u,[]) if normalized_label(old)==normalized_label(label)]
+            if len(matching)>1:
+                complete=False
+            pres[matching[0] if len(matching)==1 else label]=vid
+        samples[u]={"healthy":bool(complete),"present":pres}
+    sku_absence, absences=advance_variant_absence(schedule.get("sku_absence",{}),samples,aliases,historical,formal_workflow_run())
+    for url,rows in absences.items():
+        if url in observations:
+            observations[url].confirmed_absences=rows
+    total_urls=targets_all
     coverage={"total_known_routes":len(total_urls),"attempted":len(observations),
               "live":sum(o.page=="LIVE" for o in observations.values()),
               "delisted":sum(o.page=="DELISTED" for o in observations.values()),
@@ -608,10 +681,12 @@ def monitor_render_round(brand, previous, catalog, *, max_targets=48, budget_sec
               "never_fully_verified":len(total_urls-set(verified_at))}
     # Keep only this round's actual public evidence, not an ever-growing log.
     # This lets operators distinguish PREORDER from BUYABLE and inspect UNKNOWN without guessing from booleans.
-    evidence={u:{"page":o.page,"skus":o.skus,"launch_at":o.launch_at,"reason":o.reason}
+    evidence={u:{"page":o.page,"skus":o.skus,"launch_at":o.launch_at,"reason":o.reason,
+                 "actual_rows":o.actual_rows,"complete_rows":o.complete_rows,
+                 "confirmed_absences":o.confirmed_absences}
               for u,o in observations.items()}
     return observations,{"round":round_no,"last_attempt":attempts,"last_verified":verified_at,
-                         "coverage":coverage,"latest_evidence":evidence}
+                         "coverage":coverage,"latest_evidence":evidence,"sku_absence":sku_absence}
 
 
 def append_live_history(brand, products, previous, observations):
@@ -668,6 +743,8 @@ def deliver_verified_pending(previous, final, events, observations, notify, *, b
                 continue
             sku=e.get("sku")
             status=o.skus.get(sku,"UNKNOWN")
+            if kind=="SOLD_OUT" and sku in o.confirmed_absences:
+                status="SOLD_OUT"
             if kind=="NEW":
                 if status=="UNKNOWN":
                     sku=next((s for s,v in o.skus.items() if v!="UNKNOWN"),None)
@@ -720,8 +797,10 @@ def notify_new_skus(brand, events, send_email):
 def confirmed_skus(observation, *, buyable):
     if observation is None or observation.page!="LIVE":
         return {}
-    return {sku:(buyable if status in ("BUYABLE","PREORDER") else not buyable)
+    direct={sku:(buyable if status in ("BUYABLE","PREORDER") else not buyable)
             for sku,status in observation.skus.items() if status in ("BUYABLE","PREORDER","SOLD_OUT")}
+    direct.update({sku:not buyable for sku in observation.confirmed_absences if sku not in direct})
+    return direct
 
 
 def confirmed_rendered_delists(state):

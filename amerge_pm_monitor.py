@@ -19,6 +19,7 @@ from urllib.parse import urlencode, urlsplit, parse_qs
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from delist_html_evidence import fetch_evidence, evidence_kind
 from amerge_purchase_page import parse_amerge_purchase_page
+from sku_absence_guard import advance_variant_absence, formal_workflow_run
 from liz_purchase_page import Tree
 
 BASE = "https://onlinestore.pandm.co.jp"
@@ -241,9 +242,14 @@ def notify_events(events):
 def flush_buyer_outbox(state):
     queue=state.get("_event_outbox",[])
     if queue:
-        sent=notify_events(queue)
-        state["_event_outbox"]=[e for e in queue if e.get("type") not in sent]
-        save_state(state)
+        eligible={tuple(x) for x in state.get("_buyer_sku_absence_ready",[])}
+        ready=[e for e in queue if not e.get("_sku_absence_variant") or
+               (e.get("code"),e.get("sku"),e.get("_sku_absence_variant")) in eligible]
+        if ready:
+            sent=notify_events(ready)
+            sent_ids={id(e) for e in ready if e.get("type") in sent}
+            state["_event_outbox"]=[e for e in queue if id(e) not in sent_ids]
+            save_state(state)
 
 
 # ======================== 抓取与解析 ========================
@@ -271,6 +277,8 @@ def fetch_html(url, retries=2, base_delay=4):
 
 def discover_gids():
     """翻页收集全部商品 gID 与列表页信息（名称/变体/价格/图片）"""
+    global SKU_ABSENCE_CATALOGUE_COMPLETE
+    SKU_ABSENCE_CATALOGUE_COMPLETE=False
     items = {}
     for p in range(1, MAX_PAGES + 1):
         h = fetch_html(LIST_URL.format(page=p))
@@ -296,6 +304,10 @@ def discover_gids():
                 items[c["gid"]] = c; new += 1
         logger.info(f"列表页 p={p}: {len(cards)} 卡片, {new} 新, 累计 {len(items)}")
         if not cards or new == 0:
+            # For SKU absence only, require a genuine empty terminal catalogue
+            # page, not a repeated page or a capped/partial catalogue.
+            SKU_ABSENCE_CATALOGUE_COMPLETE=bool(not cards and
+                'block-goods-list--sale-items' in h and 'block_list_personalize' in h)
             break
         time.sleep(PAGE_DELAY)
     return items
@@ -303,7 +315,10 @@ def discover_gids():
 def parse_detail(gid, info=None):
     # Exact public Japanese buyer purchase controls only. No v_stock fields.
     html=fetch_html(detail_url(gid))
-    code,rows=parse_amerge_purchase_page(html,gid)
+    evidence={}
+    code,rows=parse_amerge_purchase_page(html,gid,evidence)
+    if info is not None:
+        info["_actual_sku_rows"]=evidence
     if code and info is not None and gid in HISTORICAL_ROUTES and not info.get("name"):
         tree = Tree()
         tree.feed(html)
@@ -393,8 +408,9 @@ def save_state(state):
 
 
 def main():
-    global ACCESS_RESTRICTED
+    global ACCESS_RESTRICTED, SKU_ABSENCE_CATALOGUE_COMPLETE
     ACCESS_RESTRICTED=False
+    SKU_ABSENCE_CATALOGUE_COMPLETE=False
     if "--test-notify" in sys.argv:
         url = DETAIL_URL.format(gid="g2706501030010902")
         notify_events([
@@ -431,6 +447,8 @@ def main():
     stock_events_seen=set()
     current = {}
     events = []
+    actual_sku_samples={}
+    actual_stock_rows={}
     for i, (gid, info) in enumerate(items.items()):
         if ACCESS_RESTRICTED:break
         try:
@@ -444,6 +462,8 @@ def main():
             # 详情页无库存字段，跳过该 gID，避免误判卖空
             logger.warning(f"无库存字段，跳过: {gid} {info['name']}")
             time.sleep(DETAIL_DELAY); continue
+        actual_sku_samples[gid]=info.get("_actual_sku_rows",{})
+        actual_stock_rows[gid]=dict(stocks)
         url = detail_url(gid)
         prev_info = prev.get(gid, {})
         prev_stocks = prev_info.get("stocks", {}) if isinstance(prev_info, dict) else {}
@@ -505,6 +525,58 @@ def main():
         if not gid.startswith("_") and gid not in current and isinstance(old, dict) and old.get("stocks"):
             final_state[gid] = old
     final_state["_seen"] = sorted(seen)
+    # One logical variant per exact 12-digit product. Every known same-code
+    # alias must have a healthy complete and identical actual matrix; a hidden
+    # or unobserved historical route must prevent absence inference.
+    code_gids={}
+    for gid in set(product_states)|set(items):
+        if re.fullmatch(r"g\d{16}",gid):
+            code_gids.setdefault(gid[1:13],set()).add(gid)
+    groups={code:[code] for code in code_gids}
+    old_labels={code:set().union(*(set(product_states.get(gid,{}).get("stocks",{})) for gid in gids))
+                for code,gids in code_gids.items()}
+    samples={}
+    for code,gids in code_gids.items():
+        observations=[actual_sku_samples.get(gid,{}) for gid in gids]
+        matrices=[o.get("present",{}) for o in observations]
+        complete=(SKU_ABSENCE_CATALOGUE_COMPLETE and not ACCESS_RESTRICTED
+                  and any(gid in catalogue for gid in gids)
+                  and bool(matrices) and bool(matrices[0])
+                  and all(o.get("healthy") for o in observations)
+                  and all(m==matrices[0] for m in matrices))
+        samples[code]={"healthy":bool(complete),"present":matrices[0] if complete else {}}
+    sku_absence, absences=advance_variant_absence(prev.get("_buyer_sku_absence",{}),samples,groups,old_labels,formal_workflow_run())
+    final_state["_buyer_sku_absence"]=sku_absence
+    ready_absence=set()
+    for code,rows in absences.items():
+        for label,variant in rows.items():
+            old_gids=[gid for gid in sorted(code_gids[code])
+                      if type(product_states.get(gid,{}).get("stocks",{}).get(label)) is bool]
+            prior_values={product_states[gid]["stocks"][label] for gid in old_gids}
+            if not old_gids or len(prior_values)!=1:
+                continue
+            ready_absence.add((code,label,variant))
+            for gid in old_gids:
+                if gid in final_state:
+                    final_state[gid]={**final_state[gid],"stocks":{**final_state[gid]["stocks"],label:False}}
+            if not is_baseline and prior_values=={True}:
+                gid=old_gids[0]
+                info=final_state[gid]
+                events.append({"type":"SOLD_OUT","product_name":info["name"],"code":code,
+                               "sku":label,"url":detail_url(gid),"image":info.get("image",""),
+                               "_sku_absence_variant":variant})
+    # A formerly absent variation can reappear with an explicit exact OUT
+    # button; the undelivered event is then freshly confirmed by that button.
+    for gid,rows in actual_stock_rows.items():
+        for label,value in rows.items():
+            vid=actual_sku_samples.get(gid,{}).get("observed",{}).get(label)
+            if value is False and vid:
+                ready_absence.add((gid[1:13],label,vid))
+    final_state["_buyer_sku_absence_ready"]=[list(x) for x in sorted(ready_absence)]
+    # A positively observed opposite result cancels stale unsent synthetic OUT.
+    # A skipped or incomplete observation must not send it or erase it.
+    present_buyable={(gid[1:13],label) for gid,rows in actual_stock_rows.items()
+                     for label,value in rows.items() if value is True}
     if not is_baseline and not ACCESS_RESTRICTED:
         reconcile_delists(prev, final_state,
                           live_keys={info["hinban"] for info in current.values()},
@@ -513,7 +585,9 @@ def main():
                           logger=logger, max_probes=6)
     else:
         if ACCESS_RESTRICTED:invalidate_round(final_state,lambda st:final_state.update(st))
-    final_state["_event_outbox"]=list(prev.get("_event_outbox",[]))+([] if is_baseline else events)
+    prior_queue=[e for e in prev.get("_event_outbox",[])
+                 if not e.get("_sku_absence_variant") or (e.get("code"),e.get("sku")) not in present_buyable]
+    final_state["_event_outbox"]=prior_queue+([] if is_baseline else events)
     save_state(final_state)
     flush_buyer_outbox(final_state)
     logger.info(f"状态已保存（共 {len(final_state)-1} 个商品，已见 {len(seen)} 个）")

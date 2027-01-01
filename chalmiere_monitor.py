@@ -500,6 +500,12 @@ def load_japan_snapshot(catalog, observations, previous=None, fetch=None, worker
             if (normalized_label(label) not in labels_in_meta and vid not in result["variants"] and vid not in known
                     and re.fullmatch(re.escape(code)+r"\d+",vid)):
                 known[vid]={"label":label,"buyable":buyable,"image":""}
+        # A separately confirmed three-workflow absence is not a rendered
+        # purchase button; it must match the exact verified historical row.
+        for label,vid in observation.confirmed_absences.items():
+            former=old.get(code,{}).get("variants",{}).get(vid)
+            if former and normalized_label(former.get("label"))==normalized_label(label) and vid not in known:
+                known[vid]={**former,"buyable":False}
         if not known:
             return code,None
         return code,{**result,"variants":known}
