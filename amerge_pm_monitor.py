@@ -40,8 +40,9 @@ HISTORICAL_ROUTES = {
     "g2506207890010802": "https://onlinestore.pandm.co.jp/shop/amerge/g/g2506207890010802/",
 }
 
-def detail_url(gid):
-    return HISTORICAL_ROUTES.get(gid, DETAIL_URL.format(gid=gid))
+def detail_url(gid, info=None):
+    actual=_catalogue_path(gid,(info or {}).get("buyer_url"))
+    return HISTORICAL_ROUTES.get(gid) or actual or DETAIL_URL.format(gid=gid)
 
 def include_historical_routes(catalogue, previous):
     """Keep the real catalogue separate from historical route coverage.
@@ -275,16 +276,101 @@ def fetch_html(url, retries=2, base_delay=4):
             time.sleep(base_delay*attempt)
 
 
+def _catalogue_path(gid, url):
+    if not re.fullmatch(r"g\d{16}", gid or "") or not isinstance(url, str):
+        return ""
+    expected={BASE+"/shop/g/"+gid+"/", BASE+"/shop/amerge/g/"+gid+"/"}
+    return url if url in expected else ""
+
+
+def _catalogue_page(html, page):
+    """Require visible explicit mutually consistent public pager evidence."""
+    tree=Tree();tree.feed(html)
+    def has(node, cls):
+        return cls in (node.attrs.get("class") or "").split()
+    def rendered(node):
+        if not node.visible():return False
+        while node is not None:
+            if node.tag in {"template","script","noscript"}:return False
+            node=node.parent
+        return True
+    def nodes(root, cls, tag=""):
+        return [x for x in root.descendants(tag) if has(x,cls) and rendered(x)]
+    def single(root, cls, tag=""):
+        found=nodes(root,cls,tag)
+        return found[0] if len(found)==1 and found[0].closed else None
+    def link_page(url, expected):
+        if not isinstance(url,str):return False
+        p=urlsplit(url)
+        q=parse_qs(p.query)
+        return (not p.scheme and not p.netloc and p.path=="/shop/goods/search.aspx" and not p.fragment
+                and q=={"brand":["amerge"],"p":[str(expected)],"search":["x"],"ps":["40"]})
+    if not re.search(r"</html\s*>\s*$",html,re.I):
+        return None
+    if not all(x in html for x in ("block-goods-list--sale-items","block_list_personalize")):
+        return None
+    pagers=[]
+    for loc in ("top","bottom"):
+        p=single(tree.root,"block-goods-list--pager-"+loc)
+        if p is None:return None
+        t,scope,current=(single(p,k) for k in ("pager-total","pager-scope","pager-current"))
+        if any(x is None for x in (t,scope,current)):return None
+        total=re.fullmatch(r"(\d[\d,]*)\s*件",t.text())
+        bounds=re.fullmatch(r"(\d[\d,]*)\s*[～〜]\s*(\d[\d,]*)\s*件表示",scope.text())
+        if not total or not bounds or current.text().strip()!=str(page):return None
+        n=int(total.group(1).replace(",",""));a,b=(int(x.replace(",","")) for x in bounds.groups())
+        if n<=0 or a!=(page-1)*40+1 or b!=min(n,page*40) or b<a:return None
+        nxt=nodes(p,"pager-next");last=nodes(p,"pager-last")
+        if b<n:
+            if len(nxt)!=1 or len(last)!=1:return None
+            nl=[x for x in nxt[0].descendants("a") if x.visible()]
+            ll=[x for x in last[0].descendants("a") if x.visible()]
+            if len(nl)!=1 or len(ll)!=1 or nl[0].attrs.get("rel")!="next":return None
+            if not link_page(nl[0].attrs.get("href"),page+1) or not link_page(ll[0].attrs.get("href"),(n+39)//40):return None
+        elif nxt or last or any(x.visible() and x.attrs.get("rel")=="next" for x in p.descendants("a")):
+            return None
+        pagers.append((n,a,b))
+    if pagers[0]!=pagers[1]:return None
+    listing=single(tree.root,"block-goods-detail-j--items","ul")
+    if listing is None:return None
+    cards=nodes(listing,"block-goods-detail-j--goods","dl")
+    links=nodes(listing,"js-enhanced-ecommerce-image","a")
+    n,a,b=pagers[0]
+    if len(cards)!=b-a+1 or len(links)!=len(cards):return None
+    out={}
+    for card in cards:
+        link=single(card,"js-enhanced-ecommerce-image","a")
+        name=single(card,"js-enhanced-ecommerce-goods-name","a")
+        brand=single(card,"block-goods-detail-j--goods-brand")
+        if any(x is None for x in (link,name,brand)) or brand.text().strip()!="amerge.":return None
+        href=link.attrs.get("href","")
+        match=re.fullmatch(r"/shop/(?:amerge/)?g/(g\d{16})/",href)
+        if not match or name.attrs.get("href")!=href or name.attrs.get("data-brand")!="amerge.(amerge)":return None
+        gid=match.group(1)
+        if gid in out:return None
+        out[gid]=BASE+href
+    return {"total":n,"first":a,"last":b,"routes":out}
+
+
 def discover_gids():
     """翻页收集全部商品 gID 与列表页信息（名称/变体/价格/图片）"""
     global SKU_ABSENCE_CATALOGUE_COMPLETE
     SKU_ABSENCE_CATALOGUE_COMPLETE=False
     items = {}
+    total=None
+    healthy_chain=True
     for p in range(1, MAX_PAGES + 1):
         h = fetch_html(LIST_URL.format(page=p))
         cards = []
-        for m in re.finditer(r'<a href="(/shop/g/(g\d+)/)"[^>]*class="js-enhanced-ecommerce-image"', h):
+        proof=_catalogue_page(h,p)
+        for m in re.finditer(r'<a href="(/shop/(?:amerge/)?g/(g\d{16})/)"[^>]*class="js-enhanced-ecommerce-image"', h):
             gid = m.group(2)
+            href=BASE+m.group(1)
+            # Admit newly recognized branded routes only from positively
+            # identified visible catalogue rows. Known historical pins remain
+            # independently covered even if the catalogue is deficient.
+            if "/shop/amerge/" in m.group(1) and (not proof or proof["routes"].get(gid)!=href):
+                continue
             seg = h[m.start():m.start()+2500]
             nm = re.search(r'js-enhanced-ecommerce-goods-name"[^>]*>([^<]+)<', seg)
             vm = re.search(r'js-enhanced-ecommerce-variation-name">([^<]*)<', seg)
@@ -292,6 +378,7 @@ def discover_gids():
             im = re.search(r'data-src="([^"]+/img/goods/[^"]+)"', seg)
             cards.append({
                 "gid": gid,
+                "buyer_url": BASE+m.group(1),
                 "name": htmlmod.unescape(nm.group(1).strip()) if nm else "",
                 "variation": htmlmod.unescape(vm.group(1).strip()) if vm else "",
                 "price": int(pm.group(1).replace(",", "")) if pm else 0,
@@ -303,18 +390,22 @@ def discover_gids():
             if c["gid"] not in items:
                 items[c["gid"]] = c; new += 1
         logger.info(f"列表页 p={p}: {len(cards)} 卡片, {new} 新, 累计 {len(items)}")
-        if not cards or new == 0:
-            # For SKU absence only, require a genuine empty terminal catalogue
-            # page, not a repeated page or a capped/partial catalogue.
-            SKU_ABSENCE_CATALOGUE_COMPLETE=bool(not cards and
-                'block-goods-list--sale-items' in h and 'block_list_personalize' in h)
+        routes={c["gid"]:c["buyer_url"] for c in cards}
+        if (proof is None or len(routes)!=len(cards) or new!=len(cards) or
+                (proof is not None and (routes!=proof["routes"] or (total is not None and total!=proof["total"])))):
+            healthy_chain=False
+        if proof is not None and total is None:total=proof["total"]
+        if healthy_chain and proof and proof["last"]==total and len(items)==total:
+            SKU_ABSENCE_CATALOGUE_COMPLETE=True
+            break
+        if not cards or new==0:
             break
         time.sleep(PAGE_DELAY)
     return items
 
 def parse_detail(gid, info=None):
     # Exact public Japanese buyer purchase controls only. No v_stock fields.
-    html=fetch_html(detail_url(gid))
+    html=fetch_html(detail_url(gid,info))
     evidence={}
     code,rows=parse_amerge_purchase_page(html,gid,evidence)
     if info is not None:
@@ -381,8 +472,8 @@ def candidate_styles(previous, current_items):
         if not historical:
             continue
         group = groups.setdefault(code, {"code": code, "name": old.get("name", code),
-            "url": detail_url(gid), "urls": [], "skus": []})
-        group["urls"].append(detail_url(gid))
+            "url": detail_url(gid,old), "urls": [], "skus": []})
+        group["urls"].append(detail_url(gid,old))
         group["skus"].extend(historical)
     # Even an unparsed listed sibling protects the whole item against delisting.
     active_codes = {code for code in groups
@@ -464,12 +555,12 @@ def main():
             time.sleep(DETAIL_DELAY); continue
         actual_sku_samples[gid]=info.get("_actual_sku_rows",{})
         actual_stock_rows[gid]=dict(stocks)
-        url = detail_url(gid)
+        url = detail_url(gid,info)
         prev_info = prev.get(gid, {})
         prev_stocks = prev_info.get("stocks", {}) if isinstance(prev_info, dict) else {}
         # Unobserved/ambiguous variants retain their prior state.
         cur = {"name": info["name"], "variation": info["variation"], "hinban": hinban,
-               "price": info["price"], "image": info["image"], "stocks": {**prev_stocks,**stocks},
+               "price": info["price"], "image": info["image"], "buyer_url": url, "stocks": {**prev_stocks,**stocks},
                "buyer_verified_skus": sorted(set(prev_info.get("buyer_verified_skus",[]))|set(stocks))}
         current[gid] = cur
 
@@ -563,7 +654,7 @@ def main():
                 gid=old_gids[0]
                 info=final_state[gid]
                 events.append({"type":"SOLD_OUT","product_name":info["name"],"code":code,
-                               "sku":label,"url":detail_url(gid),"image":info.get("image",""),
+                               "sku":label,"url":detail_url(gid,info),"image":info.get("image",""),
                                "_sku_absence_variant":variant})
     # A formerly absent variation can reappear with an explicit exact OUT
     # button; the undelivered event is then freshly confirmed by that button.
