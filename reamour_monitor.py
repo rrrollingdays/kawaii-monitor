@@ -119,9 +119,34 @@ ROWS_JS = r"""
     else if(found[identity.label])found[identity.label]={conflict:true};
     else found[identity.label]=evidence;
   }
+  // A still-visible exact colour/size without a recognised action is not an
+  // absent SKU. Independently collect possible visible row identity; uncertainty
+  // blocks only inferred disappearance, not a directly proven control.
+  const visibleLabels=new Set(Object.keys(found));
+  const leaves=[...root.querySelectorAll('*')].filter(e=>vis(e)&&![...e.children].some(vis));
+  for(const v of E){
+    if(visibleLabels.has(v.label))continue;
+    const [colour,size]=v.parts;
+    for(const leaf of leaves){
+      if(!tokens(leaf).includes(colour))continue;
+      if(!size){visibleLabels.add(v.label);break;}
+      // Only a local single-colour scope can establish a still-present size.
+      // If its sizes cannot be read, conservatively preserve all candidates.
+      let sawSize=false;
+      for(let p=leaf,d=0;p&&p!==root&&d<5;p=p.parentElement,d++){
+        const ts=tokens(p),cs=colors.filter(c=>ts.includes(c));
+        if(cs.length!==1||cs[0]!==colour)break;
+        const ss=sizes.filter(s=>ts.includes(s));
+        if(ss.length)sawSize=true;
+        if(ss.includes(size)){visibleLabels.add(v.label);break;}
+      }
+      if(!sawSize)visibleLabels.add(v.label);
+      if(visibleLabels.has(v.label))break;
+    }
+  }
   const dates=[...root.querySelectorAll('time,[class*="metafield-date_time"]')].filter(vis).map(x=>String(x.parentElement.innerText||'').slice(0,300));
   for(const a of actionEls(root))if(/販売開始|発売開始|予約受付開始/.test(text(a)))dates.push(text(a));
-  return {heading:heading.length===1?heading[0]:'',rows:found,dates,actionCount:actionEls(root).length};
+  return {heading:heading.length===1?heading[0]:'',rows:found,visibleLabels:[...visibleLabels].sort(),dates,actionCount:actionEls(root).length};
 }
 """
 
@@ -201,11 +226,12 @@ def probe(page,product):
                                           "enabled":a.get("enabled") is True}
                                          for a in v.get("actions",[])]}
         known=any(v in KNOWN for v in rows.values())
+        visible_labels=set(b.get("visibleLabels",[]))|set(b["rows"])
         return {"page":"LIVE" if known else "UNKNOWN","rows":rows,
                 "reason":"two stable rendered buyer controls" if known else "stable controls but no confirmed actual buyability",
                 "launch_at":date.isoformat() if date else "",
-                "complete_controls":known and bool(b.get("actionCount")) and b["actionCount"]==len(b["rows"]) and all(classify(v,date) in KNOWN for v in b["rows"].values()),
-                "visible_labels":list(b["rows"]),"control_evidence":controls,
+                "complete_controls":known and bool(b.get("actionCount")) and b["actionCount"]==len(b["rows"]) and all(classify(v,date) in KNOWN for v in b["rows"].values()) and all(rows.get(k) in KNOWN for k in visible_labels),
+                "visible_labels":sorted(visible_labels),"control_evidence":controls,
                 "action_count":int(b.get("actionCount") or 0)} 
     except Exception as exc:
         return unknown(type(exc).__name__+": "+str(exc)[:100],bool(re.search(r"net::ERR|DNS|timeout",str(exc),re.I)))
@@ -331,6 +357,63 @@ def pending_conclusive(ev,obs,rec,current):
 def save_verified_state(path,state):
     tmp=path.with_suffix(".tmp");tmp.write_text(json.dumps(state,ensure_ascii=False,indent=2));tmp.replace(path)
 
+def prepare_formal_round(state,environ,live):
+    """A retry/gap/failed run cannot be used as extra absence evidence."""
+    if not live:return True
+    number=str(environ.get("GITHUB_RUN_NUMBER",""))
+    run_id=str(environ.get("GITHUB_RUN_ID",""))
+    if not number.isdecimal() or not run_id.isdecimal() or int(number)<=0 or int(run_id)<=0:
+        reset_absence_streaks(state)
+        state.pop("_disappearance_formal_run",None)
+        return True
+    number=int(number)
+    last=state.get("_disappearance_formal_run",{})
+    previous=last.get("number",0)
+    if number<=previous or run_id==last.get("id"):return False
+    if previous!=number-1:
+        reset_absence_streaks(state)
+    else:
+        for rec in state.get("products",{}).values():
+            if rec.get("last_attempt")!=state.get("round"):
+                rec["absence"]=0;rec["missing"]={}
+    state["_disappearance_formal_run"]={"number":number,"id":run_id}
+    return True
+
+def prioritize_formal_targets(state,limit):
+    ordered=sorted(state["products"],key=lambda h:(state["products"][h].get("last_attempt",0),h))
+    def needs_confirmation(h):
+        rec=state["products"][h];stock=rec.get("stock",{})
+        return (rec.get("absence",0)>0 and any(v in ("BUYABLE","PREORDER") for v in stock.values())) or any(count>0 and stock.get(label) in ("BUYABLE","PREORDER") for label,count in rec.get("missing",{}).items())
+    active=[h for h in ordered if needs_confirmation(h)]
+    priority=active[:max(0,limit//2)]
+    return (priority+[h for h in ordered if h not in priority])[:limit]
+
+def ambiguous_variant_handles(state,current):
+    """Shared official IDs/SKUs across handles are possible aliases, not disappearance evidence."""
+    owners={}
+    for handle,product in state.get("products",{}).items():
+        for v in product.get("identity",{}).get("variants",{}).values():
+            for field in ("id","sku"):
+                value=str(v.get(field) or "")
+                if value:owners.setdefault((field,value),set()).add(handle)
+    for handle,product in current.items():
+        for v in product.get("variants",{}).values():
+            for field in ("id","sku"):
+                value=str(v.get(field) or "")
+                if value:owners.setdefault((field,value),set()).add(handle)
+    return {handle for hs in owners.values() if len(hs)>1 for handle in hs}
+
+def complete_identity_scope(record,current):
+    if not current:return False
+    prior=record.get("identity",{}).get("variants",{})
+    now=current.get("variants",{})
+    old_ids={str(v.get("id") or ""):label for label,v in prior.items()}
+    current_ids=[str(v.get("id") or "") for v in now.values()]
+    if not current_ids or any(not ident.isdecimal() for ident in current_ids) or len(set(current_ids))!=len(current_ids):return False
+    # A label renamed/reused under the same public variation ID is not a removal.
+    if len(old_ids)!=len(prior):return False
+    return all(old_ids.get(str(v.get("id")),label)==label for label,v in now.items())
+
 def main(argv=None):
     p=argparse.ArgumentParser(__doc__)
     p.add_argument("--live",action="store_true")
@@ -353,6 +436,8 @@ def main(argv=None):
         print(json.dumps({**public_observation(args.probe_only,info,result),"dry_run":True},ensure_ascii=False));return
     path=Path(args.state)
     state=json.loads(path.read_text()) if path.exists() else seed_state(seed)
+    if not prepare_formal_round(state,os.environ,args.live):
+        print(json.dumps({'status':'SKIPPED_DUPLICATE_FORMAL_RUN'}));return
     try:current=catalog()
     except Exception as e:
         failed_source_round(state,"catalog unavailable")
@@ -370,7 +455,8 @@ def main(argv=None):
             state["products"][h]={"identity":data,"stock":{},"absence":0,"missing":{},"last_attempt":0,"baseline":baseline,"announce_new":not baseline}
     state["catalog_initialized"]=True
     state["last_catalog_count"]=len(current)
-    targets=sorted(state["products"],key=lambda h:(state["products"][h].get("last_attempt",0),h))[:args.limit]
+    aliases=ambiguous_variant_handles(state,current)
+    targets=prioritize_formal_targets(state,args.limit)
     stopped=False; observed=0; conclusive_pending=set();latest_evidence={}
     renderer_reason=""
     try:
@@ -388,17 +474,28 @@ def main(argv=None):
                     # Current + historical identities ensure a still-visible historical variant is not ignored.
                     probe_info={**info,"variants":{**rec["identity"].get("variants",{}),**info["variants"]}}
                     obs=probe(page,probe_info);observed+=1
+                    if h in aliases or (current.get(h) and not complete_identity_scope(rec,current[h])):
+                        obs={**obs,"complete_controls":False}
                     evidence=public_observation(h,probe_info,obs);latest_evidence[info["url"]]=evidence
                     print(json.dumps(evidence,ensure_ascii=False),flush=True)
+                    old_stock=dict(rec.get("stock",{}))
                     rec,events=reconcile(rec,current.get(h),obs,True,round_no)
+                    # An inferred single-spec removal is not committed to stock until its
+                    # existing notification succeeds. A failed alert must not create a fake restock.
+                    for label,status,reason in events:
+                        if reason=="three full buyer-page observations with absent spec" and label in old_stock:
+                            rec["stock"][label]=old_stock[label]
                     state["products"][h]=rec
                     for label,status,reason in events:
                         key=h+"|"+label
                         ident=rec.get("identity",{}).get("variants",{}).get(label,{})
                         state["pending"][key]={"handle":h,"title":info["title"],"url":info["url"],"label":label,"official_sku":ident.get("sku",""),"status":status,"reason":reason}
                         conclusive_pending.add(key)
-                    for key,ev in state["pending"].items():
+                    for key,ev in list(state["pending"].items()):
                         if ev["handle"]!=h:continue
+                        if ev.get("reason")=="three full buyer-page observations with absent spec" and ev["label"] in set(obs.get("visible_labels",[])):
+                            # This precise variant has reappeared; direct current events supersede old absence.
+                            state["pending"].pop(key,None);conclusive_pending.discard(key);continue
                         if pending_conclusive(ev,obs,rec,current.get(h)):
                             conclusive_pending.add(key)
                     if obs.get("stop"):stopped=True;break
@@ -407,7 +504,11 @@ def main(argv=None):
         stopped=True;renderer_reason="renderer unavailable: "+type(exc).__name__
         print(json.dumps({"status":"UNKNOWN","reason":renderer_reason},ensure_ascii=False),flush=True)
     state["round"]=round_no
-    if stopped:reset_absence_streaks(state)
+    if stopped or (args.live and not state.get("_disappearance_formal_run")):reset_absence_streaks(state)
+    else:
+        for rec in state["products"].values():
+            if rec.get("last_attempt")!=round_no:
+                rec["absence"]=0;rec["missing"]={}
     record_buyer_round(state,round_no,latest_evidence,{"catalogue_available":True,"total_known_routes":len(state["products"]),
                         "batch_requested":len(targets),"stopped":stopped,"reason":renderer_reason})
     if args.live:
@@ -421,6 +522,8 @@ def main(argv=None):
                 subject=f"【ReAmour】{word} 1个SKU"
                 detail=f"<p>{html.escape(ev['title'])}</p><p>{html.escape(ev['official_sku'] or ev['handle'])} / {html.escape(ev['label'])}</p><p><a href=\"{html.escape(ev['url'],quote=True)}\">官网商品</a></p>"
                 if send_email(subject,detail):
+                    if ev.get("reason")=="three full buyer-page observations with absent spec":
+                        state["products"][ev["handle"]]["stock"][ev["label"]]="SOLD_OUT"
                     state["pending"].pop(key);send_bark(subject,detail)
         save_verified_state(path,state)
     print(json.dumps({"status":"STOPPED" if stopped else "DONE","round":round_no,"attempted":observed,"dry_run":not args.live,"pending":len(state["pending"])},ensure_ascii=False))
