@@ -17832,11 +17832,11 @@
  "pending": [],
  "sku_absent_count": {},
  "sku_absence_round": {
-  "id": "53178333253",
-  "number": 31
+  "id": "53217088398",
+  "number": 32
  },
  "summary": {
-  "at": "2027-01-02T03:33:02.450237+09:00",
+  "at": "2027-01-02T08:55:06.795522+09:00",
   "cards": 624,
   "catalog_products": 264,
   "parsed": 264,
@@ -17845,7 +17845,7 @@
   "ok": 451,
   "out": 202,
   "upcoming": 0,
-  "events": 1,
+  "events": 0,
   "baseline": false,
   "pending": 0
  }
