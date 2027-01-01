@@ -17,6 +17,7 @@ from urllib.error import URLError, HTTPError
 from urllib.parse import urlencode, quote, urlsplit
 from delist_guard import reconcile as reconcile_delists, confirmed_keys, invalidate_round
 from honeymew_rendered import scan_catalog as scan_rendered
+from variant_removal_guard import absent_rows, formal_round, honey_id, norm
 
 # ======================== 配置 ========================
 BASE_URL = "https://mycolor.jp/honeymew"
@@ -35,6 +36,7 @@ TAGP = ("(and mycolor.product.fku "
         "company.product.category.honeymew.setup))")
 PAGE_LIMIT = 500       # 单次请求上限（网站 maxlimit=30000，422 个商品一页拿完）
 REQUEST_TIMEOUT = 20
+CATALOG_ACCESS_RESTRICTED=False
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
 SMTP_SERVER = "smtp.gmail.com"
@@ -85,6 +87,8 @@ def fetch_url_with_retry(url, retries=3, base_delay=2):
         try:
             return fetch_url(url)
         except HTTPError as e:
+            global CATALOG_ACCESS_RESTRICTED
+            if e.code in (401,403,429):CATALOG_ACCESS_RESTRICTED=True
             if e.code == 429 and attempt < retries:
                 delay = base_delay * (2 ** (attempt - 1))
                 logger.warning(f"429 限流，{delay}s 后重试 ({attempt}/{retries}): {url}")
@@ -155,6 +159,7 @@ def parse_record(p):
     skus = {}
     prices = {}
     sku_images = {}
+    sku_ids = {}
     for s in sku_list:
         # 尺码名从 tags 里取（如 XSサイズ / フリーサイズ）
         size = ""
@@ -165,6 +170,8 @@ def parse_record(p):
         # Catalog SKU data is identity only, never inventory. Rendered page
         # evidence is applied separately; UNKNOWN leaves previous stock alone.
         skus[sku_name] = None
+        ean=str(s.get("ean") or "").strip()
+        if ean and ean!="?":sku_ids[sku_name]=ean
         try:
             sp = int(float(s.get("sell_price") or 0))
         except Exception:
@@ -196,6 +203,7 @@ def parse_record(p):
         "url": url,
         "main_image": main_image,
         "sku_images": sku_images,
+        "sku_ids":sku_ids,
         "skus": skus,
         "prices": prices,
     }
@@ -589,6 +597,128 @@ def save_state(state):
     except:
         pass
 
+def reconcile_removed_variants(prev,state,products,rendered,*,round_id,confirmed_styles):
+    """Catalogue IDs identify the actual visible controls, not their inventory."""
+    prior=prev.get("_variant_absence",{})
+    counts_next={}
+    events=[]
+    styles={}
+    catalog={}
+    for p in products:
+        code=str(p.get("root_product_number") or "").strip().upper()
+        meta=root_identity(p)
+        styles.setdefault(code,set()).add(meta.get("root_id"))
+        if not meta:continue
+        root=meta["root_id"]
+        group=catalog.setdefault(root,{"code":code,"rows":{},"bad":False,"by_rid":{}})
+        info=parse_record(p);rid=p.get("shortid")
+        if not rid or not info["skus"]:
+            group["bad"]=True;continue
+        group["by_rid"][rid]=set()
+        for label in info["skus"]:
+            parts=label.split(" / ")
+            key=honey_id(*parts) if len(parts)==2 else None
+            if key is None or key in group["rows"]:
+                group["bad"]=True;continue
+            group["rows"][key]=(rid,label,info["sku_ids"].get(label))
+            group["by_rid"][rid].add(key)
+    histories={}
+    for rid,old in prev.items():
+        if rid.startswith("_") or not isinstance(old,dict):continue
+        for field in ("variant_proof","variant_alias_conflicts"):
+            if old.get(field) and rid in state:state[rid].setdefault(field,old[field])
+        root=old.get("root_id")
+        if root and old.get("variant_proof"):
+            histories.setdefault(root,{})[rid]=old["variant_proof"]
+            # A replaced root for the same style must never imply old option absence.
+            styles.setdefault(old.get("style_code"),set()).add(root)
+    blocked=CATALOG_ACCESS_RESTRICTED or any(re.search(r'HTTP\s+(?:401|403|429)|captcha|challenge|throttled',
+                    str(x.get('issue','')),re.I) for x in rendered.values())
+    if blocked:
+        state['_variant_absence']={}
+        return []
+    for root,group in catalog.items():
+        code=group["code"];actual=rendered.get(root,{})
+        if (not code or code in confirmed_styles or styles.get(code)!={root}
+                or group["bad"] or actual.get("root")!=root or actual.get("code")!=code
+                or actual.get("page_state")!="LIVE" or not actual.get("absence_complete")):
+            continue
+        observed=actual.get("actual_rows",{})
+        if not observed or any(v not in ("BUYABLE","SOLD_OUT","PREORDER","UPCOMING") for v in observed.values()):
+            continue
+        if not set(observed)<=set(group["rows"]):continue
+        current={key:v=="SOLD_OUT" for key,v in observed.items()}
+        root_history=histories.get(root,{})
+        all_prior={k for proof in root_history.values() for k in proof}
+        owners={}
+        for rid,proof in root_history.items():
+            for key in proof:owners.setdefault(key,set()).add(rid)
+        # Establish history only from exact visible options and exact catalogue
+        # label-to-RID association; no previous boolean is a history seed.
+        for key in current:
+            rid,label,ean=group["rows"][key]
+            if rid not in state:continue
+            record=state[rid]
+            proof=dict(record.get("variant_proof",{}))
+            proof[key]={"label":label,"ean":ean}
+            record["variant_proof"]=proof
+        for rid,proof in root_history.items():
+            record=state.get(rid)
+            if not isinstance(record,dict) or record.get("root_id")!=root:continue
+            old_conflicts=set(prev.get(rid,{}).get("variant_alias_conflicts",[]))
+            protected=old_conflicts-set(current)
+            eligible={}
+            for key,meta in proof.items():
+                label=meta.get("label")
+                if not label or owners.get(key)!={rid}:continue
+                if key in current:continue
+                color,size=key.split("\x1f",1)
+                # If an existing colour RID was renamed, an exact EAN changed
+                # spelling, or a new same-colour size may be a replacement,
+                # preserve rather than claim disappearance. Keep conflict until
+                # that exact original option is seen again.
+                opposite=any(
+                    newkey!=key and ((meta.get("ean") and meta["ean"]==ean) or
+                       (cur_rid==rid and newkey.split("\x1f",1)[0]!=color) or
+                       (newkey in current and newkey not in all_prior and
+                        (newkey.split("\x1f",1)[0]==color or
+                         not any(k.split("\x1f",1)[0]==color for k in current))))
+                    for newkey,(cur_rid,_,ean) in group["rows"].items())
+                if opposite:protected.add(key)
+                if key not in protected:eligible[key]=label
+            record["variant_alias_conflicts"]=sorted(protected)
+            counts,removed=absent_rows(eligible,record.get("skus",{}),current,
+                                    prior.get(rid,{}),round_id,healthy=True)
+            if counts:counts_next[rid]=counts
+            for key,label,runs in removed:
+                record["skus"][label]=True
+                events.append({"type":"SOLD_OUT","product_name":record.get("name",code),
+                    "sku":label,"number":code,"url":record["root_url"],"image":"",
+                    "time":datetime.now().isoformat(),"_absence_runs":runs,
+                    "_record_id":rid})
+    state["_variant_absence"]=counts_next
+    return events
+
+
+def flush_removed_outbox(state):
+    queued=state.get("_variant_absence_outbox",[])
+    if not queued:return
+    try:delivered=notify_events(queued) or {}
+    except Exception:
+        logger.exception("单规格下架通知待重试")
+        return
+    if delivered.get("SOLD_OUT") is True:
+        state["_variant_absence_outbox"]=[]
+        save_state(state)
+
+
+def invalidate_variant_round(state):
+    state["_variant_absence"]={}
+    invalidate_round(state,save_state)
+    # Retry previous confirmed evidence; never create a notice from this failed round.
+    flush_removed_outbox(state)
+
+
 # ======================== 主逻辑 ========================
 def main():
     if "--test-notify" in sys.argv:
@@ -601,15 +731,17 @@ def main():
         return
 
     # 目录只用于商品身份和价格；库存须实际渲染核验。
+    global CATALOG_ACCESS_RESTRICTED
+    CATALOG_ACCESS_RESTRICTED=False
     try:
         products = fetch_all_products()
     except Exception as e:
         logger.warning(f"获取商品列表失败: {e}，本轮跳过，保留旧状态")
-        invalidate_round(load_state(), save_state)
+        invalidate_variant_round(load_state())
         return
     if not products:
         logger.warning("未获取到商品列表，本轮跳过，保留旧状态")
-        invalidate_round(load_state(), save_state)
+        invalidate_variant_round(load_state())
         return
 
     prev = load_state()
@@ -620,13 +752,13 @@ def main():
         rendered=scan_rendered(specs,workers=4,budget=690)
     except Exception as exc:
         logger.warning("真实买家页面扫描失败: %s；保持旧状态，不发库存通知",exc)
-        invalidate_round(prev,save_state)
+        invalidate_variant_round(prev)
         return
     known=sum(sum(s in ("BUYABLE","PREORDER","SOLD_OUT","UPCOMING") for s in p.get("rows",{}).values())
               for p in rendered.values() if p.get("page_state")=="LIVE")
     if not known and not any(p.get("page_state")=="DELISTED" for p in rendered.values()):
         logger.warning("本轮实际页面无明确证据，保留所有旧状态")
-        invalidate_round(prev,save_state)
+        invalidate_variant_round(prev)
         return
     logger.info("真实浏览器明确证据SKU=%s；未确认SKU原库存保持，不从目录接口回填",known)
 
@@ -779,7 +911,17 @@ def main():
             if (not rid.startswith("_") and rid not in new_state
                     and old.get("style_code") in (old_delisted & live_codes)):
                 final_state[rid] = {**old, "skus": {label: True for label in old.get("skus", {})}}
+    # New confirmed per-SKU removals are saved before the ordinary mail
+    # channel is used; failures retry the durable queue, not new absence proof.
+    if not first_run:
+        removed=reconcile_removed_variants(prev,final_state,products,rendered,
+                      round_id=formal_round(),confirmed_styles=old_delisted)
+    else:
+        removed=reconcile_removed_variants({},final_state,products,rendered,
+                      round_id=formal_round(),confirmed_styles=set())
+    final_state["_variant_absence_outbox"]=list(prev.get("_variant_absence_outbox",[]))+removed
     save_state(final_state)
+    flush_removed_outbox(final_state)
     logger.info(f"状态已保存（已记录 {len(seen_ids)} 条）")
 
 if __name__ == "__main__":
