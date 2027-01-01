@@ -90,7 +90,22 @@ ROWS_JS = r"""
       const parent=e.closest('.variant')||e.parentElement.parentElement;
       let color=norm(parent.innerText.split('\n')[0]), size=norm(e.querySelector('.variant-option-size')?.innerText||e.innerText.split('\n')[0]);
       if (!color || !size || parent===e) return;
-      rows.push({label:color+' / '+size,id:e.dataset.variantId||e.querySelector('button[data-id]')?.dataset.id||e.querySelector('input[name="id"]')?.value||'',
+      let id=e.dataset.variantId||e.querySelector('button[data-id]')?.dataset.id||e.querySelector('input[name="id"]')?.value||'';
+      if (brand==='andmary') {
+        // The same visible purchase row exposes a public wishlist variant identity
+        // even when the cart button is replaced by COMING SOON or sold-out UI.
+        // It is identity only; never use wishlist fields to infer availability.
+        const handle=decodeURIComponent(location.pathname.match(/^\/products\/([^/]+)\/?$/)?.[1]||'');
+        const direct=[e.dataset.variantId,...[...e.querySelectorAll('button[data-id]')].filter(vis).map(x=>x.dataset.id),
+                      ...[...e.querySelectorAll('input[name="id"]')].map(x=>x.value)].filter(Boolean);
+        const wish=[...e.querySelectorAll('wishlist-button-product')].filter(x=>vis(x)&&
+          [...x.querySelectorAll('button')].some(vis));
+        const wishIds=wish.map(x=>x.dataset.variantId||'');
+        const candidates=[...direct,...wishIds];
+        id=(handle&&wish.length<=1&&wish.every(x=>x.dataset.productHandle===handle)&&
+            candidates.length>0&&candidates.every(x=>/^\d+$/.test(x))&&new Set(candidates).size===1)?candidates[0]:'';
+      }
+      rows.push({label:color+' / '+size,id,
                  text:text(e),actions:controls(e,'.variant-action button, .variant-action a, .variant-action-comingsoon button')});
     });
     document.querySelectorAll('time,[class*="metafield-date_time"]').forEach(e=>{
