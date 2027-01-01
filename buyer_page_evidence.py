@@ -159,7 +159,7 @@ LIZ_RENDERED_READ = r"""() => {
 GRL_RENDERED_READ = r"""() => {
     const vis = e => !!e && !!e.getClientRects().length &&
        getComputedStyle(e).visibility !== 'hidden' && !e.closest('[hidden],[aria-hidden=true]');
-    return {url:location.href, title:document.querySelector('h1')?.innerText || '',
+    return {url:location.href, ready:document.readyState, title:document.querySelector('h1')?.innerText || '',
        cards:[...document.querySelectorAll('.card-item-addcart')].filter(vis).map(c=> {
         const s=c.querySelector('select.size-select');
         return {colour:c.querySelector('.box-feature .txt-info')?.innerText.trim()||'',
