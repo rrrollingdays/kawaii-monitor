@@ -13,12 +13,29 @@ def stable_cards(chrome,tries=16):
         time.sleep(.25)
     return out or {}
 
+def grl_identity_set(snapshot):
+    if snapshot.get("ready")!="complete":return None
+    cards=snapshot.get("cards",[])
+    if not cards:return None
+    labels={}
+    for card in cards:
+        colour=card.get("colour");selector=card.get("selector_name")
+        if not colour or not selector or not card.get("options"):return None
+        for opt in card["options"]:
+            size=str(opt.get("label","")).split("/")[0];value=opt.get("value")
+            label=colour+" / "+size
+            if not size or not value or label in labels:return None
+            labels[label]=selector+"|"+str(value)
+    return labels
+
 def grl_observe(chrome,style,route):
     url='https://www.grail.bz/item/'+route+'/'
     page=chrome.get(url)
     x=stable_cards(chrome)
     if '['+style.lower()+']' not in x.get('title','').lower():
         return {'style':style,'route':route,'page_status':page.get('pageStatus'),'error':'exact buyer style identity missing'}
+    before=grl_identity_set(x)
+    second=grl_identity_set(chrome.read(m.GRL_RENDERED_READ))
     rows=[]
     for orig in x.get('cards',[]):
         for opt in orig['options']:
@@ -50,7 +67,15 @@ def grl_observe(chrome,style,route):
                 time.sleep(.22)
             if hits<2:result=m.UNKNOWN
             rows.append([orig['colour'],opt['label'].split('/')[0],result,expected])
-    return {'style':style,'route':route,'rows':rows}
+    after=grl_identity_set(chrome.read(m.GRL_RENDERED_READ))
+    variants={}
+    for colour,size,status,value in rows:
+        label=colour+" / "+size
+        if before and label in before and status in (m.BUYABLE,m.PREORDER,m.SOLD_OUT):
+            variants[label]={"id":before[label],"status":status}
+    visible=set(before or {})
+    complete=bool(before) and before==second==after and len(rows)==len(visible) and set(variants)==visible
+    return {'style':style,'route':route,'rows':rows,'variant_scope':{'complete':complete,'visible':sorted(visible),'variants':variants}}
 
 EXTRA_ROSE = r"""(() => {
  const f=document.querySelector('.variations_form'), vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&!e.closest('[hidden],[aria-hidden=true]');
@@ -189,6 +214,27 @@ def rose_single_colour_out(a,pid,cv):
     c=matching[0]
     return not (c.get('selected') and a.get('strict_cart_visible') and rose_cart_enabled(a.get('cart',{})))
 
+def rose_identity_values(snapshot,group):
+    visible=snapshot.get("visible_"+("colour" if group=="colours" else "size")+"_values",[])
+    vals=[v.get("value") for v in snapshot.get(group,[])]
+    if not vals or any(not v for v in vals) or len(set(vals))!=len(vals) or sorted(vals)!=sorted(visible):
+        return None
+    return sorted(vals)
+
+def rose_variant_scope(rows,complete):
+    visible=[];variants={}
+    for row in rows:
+        colour,size,status,_why,sku=row[:5]
+        vid=str(row[5]) if len(row)>5 else ""
+        label="色: "+colour+(", サイズ: "+size if size else "")
+        visible.append(label)
+        # Identity comes from an exact settled selected public option, never stock API.
+        if colour and sku and re.fullmatch(r"[1-9][0-9]*",vid) and status in (m.BUYABLE,m.PREORDER,m.SOLD_OUT):
+            variants[label]={"id":vid+"|"+sku,"status":status}
+    complete=bool(complete and visible and len(set(visible))==len(visible) and set(variants)==set(visible)
+                  and len({v["id"] for v in variants.values()})==len(variants))
+    return {"complete":complete,"visible":sorted(set(visible)),"variants":variants}
+
 def rose_observe(ch,code,pid):
     url='https://bunnyapartment.com/product/'+pid+'/'
     page=ch.get(url)
@@ -199,35 +245,48 @@ def rose_observe(ch,code,pid):
         return {'code':code,'pid':pid,'page_status':page.get('pageStatus'),'error':'no settled exact colour form','sku':a.get('sku')}
     if not a.get('_rose_settled'):
         return {'code':code,'pid':pid,'page_status':page.get('pageStatus'),'error':'no settled exact colour form','sku':a.get('sku')}
+    identity_colours=rose_identity_values(a,'colours')
+    scope_complete=bool(identity_colours and a.get('ready')=='complete')
     rows=[]
     for col in a['colours']:
         cv=col.get('value')
-        if not cv:continue
+        if not cv:
+            scope_complete=False;continue
         if rose_single_colour_out(a,pid,cv):
+            scope_complete=False  # no selected exact variant ID; direct swatch status remains valid
             rows.append([label(col),None,m.SOLD_OUT,'stable visible same-colour Sold out on exact one-size product',''])
             continue
         if not rose_choice(ch,'colour',cv):
+            scope_complete=False
             rows.append([label(col),None,m.UNKNOWN,'no buyer-visible colour choice','']);continue
         q=settle(ch,pid,cv,timeout=6)
         if not q.get('_rose_settled') or selected(q,'colours').get('value')!=cv:
+            scope_complete=False
             rows.append([label(col),None,m.UNKNOWN,'colour selection not settled',''])
             continue
         # If the explicit colour swatch itself is sold out, individual sizes
         # can still be enumerated if present; otherwise use colour-level evidence.
+        if rose_identity_values(q,'colours')!=identity_colours:scope_complete=False
         sizes=q.get('sizes') or []
+        identity_sizes=rose_identity_values(q,'sizes') if sizes else []
+        if (sizes and not identity_sizes) or (not sizes and q.get('size_control_present')):scope_complete=False
         if not sizes:
             st,why=rose_class(q,pid,cv,None)
             rows.append([label(col),None,st,why,q.get('sku',''),q.get('variant','')]);continue
         for si in sizes:
             sv=si.get('value')
-            if not sv:continue
+            if not sv:
+                scope_complete=False;continue
             if not rose_choice(ch,'size',sv):
+                scope_complete=False
                 rows.append([label(col),label(si),m.UNKNOWN,'no buyer-visible size control','']);continue
             q2=settle(ch,pid,cv,sv,timeout=5)
+            if (rose_identity_values(q2,'colours')!=identity_colours or rose_identity_values(q2,'sizes')!=identity_sizes):scope_complete=False
             # A stable exact per-size explicit label on the selected exact colour
             # is already direct evidence; do not treat a failed SELECT as evidence.
             # If the size cannot be selected, preserve UNKNOWN rather than widen
             # to the whole colour or trust a stale preceding selected variant.
             st,why=rose_class(q2,pid,cv,sv)
             rows.append([label(col),label(si),st,why,q2.get('sku',''),q2.get('variant','')])
-    return {'code':code,'pid':pid,'rows':rows,'whole':m.whole_product_status([r[2] for r in rows])}
+    return {'code':code,'pid':pid,'rows':rows,'whole':m.whole_product_status([r[2] for r in rows]),
+            'variant_scope':rose_variant_scope(rows,scope_complete)}
