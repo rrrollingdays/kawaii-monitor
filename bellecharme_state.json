@@ -687,12 +687,12 @@
     "11610200502": {
      "variant": "サックスブルー",
      "size": "M",
-     "state": "OK",
-     "stock_hint": "残り1点 レディースM 相当",
+     "state": "OUT",
+     "stock_hint": "在庫なし レディースM 相当",
      "price": 3850,
      "shipping": "",
      "opens_at_jst": "",
-     "evidence": "CART_CONTROL"
+     "evidence": "RESTOCK_CONTROL"
     },
     "11610200503": {
      "variant": "サックスブルー",
@@ -3728,28 +3728,8 @@
   "1161090130": {
    "name": "【今すぐお届け/2サイズ展開】Ribbon Neck Long Onepiece",
    "url": "https://www.palcloset.jp/display/item/1161090130/?b=bellecharme",
-   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2949588_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2950238_1.jpg",
    "skus": {
-    "11610901303": {
-     "variant": "チェック",
-     "size": "S",
-     "state": "OK",
-     "stock_hint": "残り1点 レディースS 相当",
-     "price": 4290,
-     "shipping": "",
-     "opens_at_jst": "",
-     "evidence": "CART_CONTROL"
-    },
-    "11610901304": {
-     "variant": "チェック",
-     "size": "M",
-     "state": "OUT",
-     "stock_hint": "在庫なし レディースM 相当",
-     "price": 4290,
-     "shipping": "",
-     "opens_at_jst": "",
-     "evidence": "RESTOCK_CONTROL"
-    },
     "11610901301": {
      "variant": "オフホワイト",
      "size": "S",
@@ -3782,6 +3762,26 @@
     },
     "11610901306": {
      "variant": "ブラック",
+     "size": "M",
+     "state": "OUT",
+     "stock_hint": "在庫なし レディースM 相当",
+     "price": 4290,
+     "shipping": "",
+     "opens_at_jst": "",
+     "evidence": "RESTOCK_CONTROL"
+    },
+    "11610901303": {
+     "variant": "チェック",
+     "size": "S",
+     "state": "OUT",
+     "stock_hint": "在庫なし レディースS 相当",
+     "price": 4290,
+     "shipping": "",
+     "opens_at_jst": "",
+     "evidence": "RESTOCK_CONTROL"
+    },
+    "11610901304": {
+     "variant": "チェック",
      "size": "M",
      "state": "OUT",
      "stock_hint": "在庫なし レディースM 相当",
@@ -9006,7 +9006,7 @@
      "variant": "グレー",
      "size": "F",
      "state": "OK",
-     "stock_hint": "残りわずか レディースS, M 相当",
+     "stock_hint": "在庫あり レディースS, M 相当",
      "price": 9900,
      "shipping": "",
      "opens_at_jst": "",
@@ -9931,11 +9931,11 @@
      "variant": "ブラック",
      "size": "F",
      "state": "OK",
-     "stock_hint": "残り1点",
+     "stock_hint": "在庫あり 3月下旬頃出荷予定",
      "price": 10450,
-     "shipping": "",
+     "shipping": "3月下旬頃出荷予定",
      "opens_at_jst": "",
-     "evidence": "CART_CONTROL"
+     "evidence": "RESERVATION_CONTROL"
     },
     "30160398": {
      "variant": "ブラウン",
@@ -10109,7 +10109,7 @@
      "variant": "アイボリー",
      "size": "L",
      "state": "OK",
-     "stock_hint": "在庫あり レディースL 相当",
+     "stock_hint": "残りわずか レディースL 相当",
      "price": 11000,
      "shipping": "",
      "opens_at_jst": "",
@@ -13647,7 +13647,7 @@
   },
   "1161090130": {
    "name": "【今すぐお届け/2サイズ展開】Ribbon Neck Long Onepiece",
-   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2949588_1.jpg",
+   "image": "https://contents.palcloset.jp/static/images/item/360/712411_2950238_1.jpg",
    "url": "https://www.palcloset.jp/display/item/1161090130/?b=bellecharme"
   },
   "1161090120": {
@@ -14717,14 +14717,14 @@
   }
  },
  "_last_coverage": {
-  "observed_at": "2026-12-31T21:06:57.517695+00:00",
+  "observed_at": "2027-01-01T01:59:59.139749+00:00",
   "catalog_products": 309,
   "target_products": 309,
   "parsed_products": 309,
   "current_catalog_skus": 1038,
   "transient_failures": [],
   "explicit_unavailable": [],
-  "event_count": 11,
+  "event_count": 2,
   "pending_count": 0
  },
  "_variant_absence": {}
