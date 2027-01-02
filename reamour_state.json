@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "round": 6,
+  "round": 7,
   "catalog_initialized": true,
   "products": {
     "1000001290249": {
@@ -104,7 +104,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -159,7 +159,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -189,7 +189,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -620,7 +620,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -710,7 +710,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -1005,7 +1005,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -1125,7 +1125,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -1365,7 +1365,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -1950,7 +1950,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -2040,7 +2040,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -2180,7 +2180,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -2295,7 +2295,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -2475,7 +2475,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -2550,7 +2550,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -2641,7 +2641,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -2696,7 +2696,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -2988,7 +2988,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -3013,7 +3013,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -3098,7 +3098,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -3123,7 +3123,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -3243,7 +3243,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -3293,7 +3293,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -3348,7 +3348,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     },
@@ -3433,7 +3433,7 @@
       },
       "absence": 0,
       "missing": {},
-      "last_attempt": 2,
+      "last_attempt": 7,
       "baseline": true,
       "announce_new": true
     }
@@ -3441,8 +3441,8 @@
   "pending": {},
   "last_catalog_count": 120,
   "_buyer_page_schedule": {
-    "round": 6,
-    "observed_at": "2027-01-02T02:06:03.625271+00:00",
+    "round": 7,
+    "observed_at": "2027-01-02T09:03:52.195482+00:00",
     "coverage": {
       "catalogue_available": true,
       "total_known_routes": 120,
@@ -3453,40 +3453,170 @@
       "live": 24,
       "delisted": 0,
       "unknown_pages": 0,
-      "confirmed_skus": 65,
+      "confirmed_skus": 59,
       "unknown_skus": 0
     },
     "latest_evidence": {
-      "https://reamour.jp/products/1000001200019": {
-        "handle": "1000001200019",
-        "url": "https://reamour.jp/products/1000001200019",
-        "title": "メルティリボントップス",
+      "https://reamour.jp/products/1000001201016": {
+        "handle": "1000001201016",
+        "url": "https://reamour.jp/products/1000001201016",
+        "title": "ドッキングニットカーデ",
         "official_variants": {
-          "ブラック": {
-            "id": "51097131155768",
-            "sku": "1000001200019"
-          },
           "ピンク": {
-            "id": "51097131188536",
-            "sku": "1000001200026"
+            "id": "53597378838840",
+            "sku": "1000001200996"
           },
-          "ホワイト": {
-            "id": "51097131221304",
-            "sku": "1000001200033"
+          "ブラック": {
+            "id": "53597378871608",
+            "sku": "1000001201009"
+          },
+          "チェック": {
+            "id": "53597378904376",
+            "sku": "1000001201016"
           }
         },
-        "observed_at": "2027-01-02T02:03:12.220390+00:00",
+        "observed_at": "2027-01-02T09:00:49.952997+00:00",
         "page": "LIVE",
         "rows": {
-          "ブラック": "SOLD_OUT",
-          "ピンク": "SOLD_OUT",
-          "ホワイト": "SOLD_OUT"
+          "ピンク": "BUYABLE",
+          "ブラック": "BUYABLE",
+          "チェック": "BUYABLE"
         },
         "reason": "two stable rendered buyer controls",
         "launch_at": "",
         "complete_controls": true,
         "visible_labels": [
+          "チェック",
           "ピンク",
+          "ブラック"
+        ],
+        "control_evidence": {
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "チェック": {
+            "identity": "チェック",
+            "text": "チェック 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 3,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001201030": {
+        "handle": "1000001201030",
+        "url": "https://reamour.jp/products/1000001201030",
+        "title": "ロゴリボンシアーニット",
+        "official_variants": {
+          "ホワイト": {
+            "id": "53597866557752",
+            "sku": "1000001201023"
+          },
+          "ブラック": {
+            "id": "53597866590520",
+            "sku": "1000001201030"
+          }
+        },
+        "observed_at": "2027-01-02T09:00:57.900301+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ホワイト": "BUYABLE",
+          "ブラック": "BUYABLE"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "ブラック",
+          "ホワイト"
+        ],
+        "control_evidence": {
+          "ホワイト": {
+            "identity": "ホワイト",
+            "text": "ホワイト 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 2,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001210018": {
+        "handle": "1000001210018",
+        "url": "https://reamour.jp/products/1000001210018",
+        "title": "フリルリボンスカート",
+        "official_variants": {
+          "ブラック": {
+            "id": "51097136431416",
+            "sku": "1000001210018"
+          },
+          "ホワイト": {
+            "id": "51097136464184",
+            "sku": "1000001210025"
+          },
+          "チェック": {
+            "id": "51097136496952",
+            "sku": "1000001210032"
+          }
+        },
+        "observed_at": "2027-01-02T09:01:05.907482+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ブラック": "SOLD_OUT",
+          "ホワイト": "SOLD_OUT",
+          "チェック": "SOLD_OUT"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "チェック",
           "ブラック",
           "ホワイト"
         ],
@@ -3494,18 +3624,6 @@
           "ブラック": {
             "identity": "ブラック",
             "text": "ブラック SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク SOLD OUT 再入荷通知を受け取る",
             "conflict": false,
             "actions": [
               {
@@ -3526,26 +3644,38 @@
                 "enabled": true
               }
             ]
+          },
+          "チェック": {
+            "identity": "チェック",
+            "text": "チェック SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
           }
         },
         "action_count": 3,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200040": {
-        "handle": "1000001200040",
-        "url": "https://reamour.jp/products/1000001200040",
-        "title": "デニムフリルジャケット",
+      "https://reamour.jp/products/1000001210049": {
+        "handle": "1000001210049",
+        "url": "https://reamour.jp/products/1000001210049",
+        "title": "デニムフリルスカート",
         "official_variants": {
           "ブラック": {
-            "id": "51097137447224",
-            "sku": "1000001200040"
+            "id": "51097140396344",
+            "sku": "1000001210049"
           },
           "ピンク": {
-            "id": "51097137479992",
-            "sku": "1000001200057"
+            "id": "51097140429112",
+            "sku": "1000001210056"
           }
         },
-        "observed_at": "2027-01-02T02:03:19.718146+00:00",
+        "observed_at": "2027-01-02T09:01:13.875616+00:00",
         "page": "LIVE",
         "rows": {
           "ブラック": "SOLD_OUT",
@@ -3573,7 +3703,7 @@
           },
           "ピンク": {
             "identity": "ピンク",
-            "text": "ピンク 残り3点 カートに追加",
+            "text": "ピンク 在庫あり カートに追加",
             "conflict": false,
             "actions": [
               {
@@ -3587,21 +3717,21 @@
         "action_count": 2,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200064": {
-        "handle": "1000001200064",
-        "url": "https://reamour.jp/products/1000001200064",
-        "title": "クラシカルガーリージャケット",
+      "https://reamour.jp/products/1000001210063": {
+        "handle": "1000001210063",
+        "url": "https://reamour.jp/products/1000001210063",
+        "title": "クラシカルガーリースカート",
         "official_variants": {
           "ブラック": {
-            "id": "51097146425656",
-            "sku": "1000001200064"
+            "id": "51097150816568",
+            "sku": "1000001210063"
           },
           "ピンク": {
-            "id": "51097146458424",
-            "sku": "1000001200071"
+            "id": "51097150849336",
+            "sku": "1000001210070"
           }
         },
-        "observed_at": "2027-01-02T02:03:27.078470+00:00",
+        "observed_at": "2027-01-02T09:01:21.419619+00:00",
         "page": "LIVE",
         "rows": {
           "ブラック": "SOLD_OUT",
@@ -3643,111 +3773,37 @@
         "action_count": 2,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200101": {
-        "handle": "1000001200101",
-        "url": "https://reamour.jp/products/1000001200101",
-        "title": "ビジューリボンニット",
+      "https://reamour.jp/products/1000001210100": {
+        "handle": "1000001210100",
+        "url": "https://reamour.jp/products/1000001210100",
+        "title": "フリルティアードスカート",
         "official_variants": {
-          "ピンク": {
-            "id": "51315866403128",
-            "sku": "1000001200101"
+          "チェック": {
+            "id": "51315889865016",
+            "sku": "1000001210100"
           },
-          "ホワイト": {
-            "id": "51315866435896",
-            "sku": "1000001200125"
-          },
-          "ブラック": {
-            "id": "51315866468664",
-            "sku": "1000001200118"
+          "ドット": {
+            "id": "51315889897784",
+            "sku": "1000001210117"
           }
         },
-        "observed_at": "2027-01-02T02:03:34.845713+00:00",
+        "observed_at": "2027-01-02T09:01:28.909516+00:00",
         "page": "LIVE",
         "rows": {
-          "ピンク": "SOLD_OUT",
-          "ホワイト": "SOLD_OUT",
-          "ブラック": "SOLD_OUT"
+          "チェック": "BUYABLE",
+          "ドット": "SOLD_OUT"
         },
         "reason": "two stable rendered buyer controls",
         "launch_at": "",
         "complete_controls": true,
         "visible_labels": [
-          "ピンク",
-          "ブラック",
-          "ホワイト"
+          "チェック",
+          "ドット"
         ],
         "control_evidence": {
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 3,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200132": {
-        "handle": "1000001200132",
-        "url": "https://reamour.jp/products/1000001200132",
-        "title": "ロゴリボンブラウス",
-        "official_variants": {
-          "ピンク": {
-            "id": "51315875512632",
-            "sku": "1000001200132"
-          },
-          "ホワイト": {
-            "id": "51315875545400",
-            "sku": "1000001200149"
-          }
-        },
-        "observed_at": "2027-01-02T02:03:42.183972+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ピンク": "BUYABLE",
-          "ホワイト": "SOLD_OUT"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ホワイト"
-        ],
-        "control_evidence": {
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 残り4点 カートに追加",
+          "チェック": {
+            "identity": "チェック",
+            "text": "チェック 残り2点 カートに追加",
             "conflict": false,
             "actions": [
               {
@@ -3757,9 +3813,9 @@
               }
             ]
           },
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト SOLD OUT 再入荷通知を受け取る",
+          "ドット": {
+            "identity": "ドット",
+            "text": "ドット SOLD OUT 再入荷通知を受け取る",
             "conflict": false,
             "actions": [
               {
@@ -3773,24 +3829,24 @@
         "action_count": 2,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200156": {
-        "handle": "1000001200156",
-        "url": "https://reamour.jp/products/1000001200156",
-        "title": "ハートフリルビスチェ",
+      "https://reamour.jp/products/1000001210124": {
+        "handle": "1000001210124",
+        "url": "https://reamour.jp/products/1000001210124",
+        "title": "フリルロゴパンツ",
         "official_variants": {
           "ピンク": {
-            "id": "51805722018104",
-            "sku": "1000001200156"
+            "id": "51805764157752",
+            "sku": "1000001210124"
           },
           "ブラック": {
-            "id": "51805722050872",
-            "sku": "1000001200163"
+            "id": "51805764190520",
+            "sku": "1000001210131"
           }
         },
-        "observed_at": "2027-01-02T02:03:49.523953+00:00",
+        "observed_at": "2027-01-02T09:01:37.014962+00:00",
         "page": "LIVE",
         "rows": {
-          "ピンク": "BUYABLE",
+          "ピンク": "SOLD_OUT",
           "ブラック": "SOLD_OUT"
         },
         "reason": "two stable rendered buyer controls",
@@ -3801,322 +3857,6 @@
           "ブラック"
         ],
         "control_evidence": {
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 残り2点 カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 2,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200170": {
-        "handle": "1000001200170",
-        "url": "https://reamour.jp/products/1000001200170",
-        "title": "ハート刺繍チビT",
-        "official_variants": {
-          "ピンク": {
-            "id": "51805753377080",
-            "sku": "1000001200170"
-          },
-          "ブラック": {
-            "id": "51805753409848",
-            "sku": "1000001200187"
-          }
-        },
-        "observed_at": "2027-01-02T02:03:56.850011+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ピンク": "BUYABLE",
-          "ブラック": "BUYABLE"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ブラック"
-        ],
-        "control_evidence": {
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック 残り5点 カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 2,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200194": {
-        "handle": "1000001200194",
-        "url": "https://reamour.jp/products/1000001200194",
-        "title": "ビジューロゴTシャツ",
-        "official_variants": {
-          "ホワイト": {
-            "id": "51805813768504",
-            "sku": "1000001200194"
-          },
-          "ピンク": {
-            "id": "51805813801272",
-            "sku": "1000001200200"
-          },
-          "ブラック": {
-            "id": "51805813834040",
-            "sku": "1000001200217"
-          }
-        },
-        "observed_at": "2027-01-02T02:04:04.662878+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ホワイト": "BUYABLE",
-          "ピンク": "BUYABLE",
-          "ブラック": "BUYABLE"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ブラック",
-          "ホワイト"
-        ],
-        "control_evidence": {
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック 残り5点 カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 3,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200224": {
-        "handle": "1000001200224",
-        "url": "https://reamour.jp/products/1000001200224",
-        "title": "レースラインTシャツ",
-        "official_variants": {
-          "ピンク": {
-            "id": "51806022893880",
-            "sku": "1000001200224"
-          },
-          "ブラック": {
-            "id": "51806022926648",
-            "sku": "1000001200231"
-          }
-        },
-        "observed_at": "2027-01-02T02:04:12.009318+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ピンク": "SOLD_OUT",
-          "ブラック": "BUYABLE"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ブラック"
-        ],
-        "control_evidence": {
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック 残り5点 カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 2,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200248": {
-        "handle": "1000001200248",
-        "url": "https://reamour.jp/products/1000001200248",
-        "title": "チュールオフショルトップス",
-        "official_variants": {
-          "ホワイト": {
-            "id": "51806080794936",
-            "sku": "1000001200248"
-          },
-          "ピンク": {
-            "id": "51806080827704",
-            "sku": "1000001200255"
-          }
-        },
-        "observed_at": "2027-01-02T02:04:19.371733+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ホワイト": "SOLD_OUT",
-          "ピンク": "SOLD_OUT"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ホワイト"
-        ],
-        "control_evidence": {
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 2,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200262": {
-        "handle": "1000001200262",
-        "url": "https://reamour.jp/products/1000001200262",
-        "title": "スイーツリボンBIGT",
-        "official_variants": {
-          "ホワイト": {
-            "id": "52028657008952",
-            "sku": "1000001200262"
-          },
-          "ピンク": {
-            "id": "52028657041720",
-            "sku": "1000001200279"
-          },
-          "ブラック": {
-            "id": "52028657074488",
-            "sku": "1000001200286"
-          }
-        },
-        "observed_at": "2027-01-02T02:04:26.823397+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ホワイト": "BUYABLE",
-          "ピンク": "SOLD_OUT",
-          "ブラック": "SOLD_OUT"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ブラック",
-          "ホワイト"
-        ],
-        "control_evidence": {
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト 残り1点 カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
           "ピンク": {
             "identity": "ピンク",
             "text": "ピンク SOLD OUT 再入荷通知を受け取る",
@@ -4142,31 +3882,26 @@
             ]
           }
         },
-        "action_count": 3,
+        "action_count": 2,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200293": {
-        "handle": "1000001200293",
-        "url": "https://reamour.jp/products/1000001200293",
-        "title": "オフショルリボンリブトップス",
+      "https://reamour.jp/products/1000001210148": {
+        "handle": "1000001210148",
+        "url": "https://reamour.jp/products/1000001210148",
+        "title": "バルーンロゴスカート",
         "official_variants": {
-          "ホワイト": {
-            "id": "52033976566072",
-            "sku": "1000001200293"
-          },
           "ピンク": {
-            "id": "52033976598840",
-            "sku": "1000001200309"
+            "id": "51805998678328",
+            "sku": "1000001210148"
           },
           "ブラック": {
-            "id": "52033976631608",
-            "sku": "1000001200316"
+            "id": "51805998711096",
+            "sku": "1000001210155"
           }
         },
-        "observed_at": "2027-01-02T02:04:34.694449+00:00",
+        "observed_at": "2027-01-02T09:01:44.619863+00:00",
         "page": "LIVE",
         "rows": {
-          "ホワイト": "BUYABLE",
           "ピンク": "BUYABLE",
           "ブラック": "BUYABLE"
         },
@@ -4175,22 +3910,9 @@
         "complete_controls": true,
         "visible_labels": [
           "ピンク",
-          "ブラック",
-          "ホワイト"
+          "ブラック"
         ],
         "control_evidence": {
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
           "ピンク": {
             "identity": "ピンク",
             "text": "ピンク 在庫あり カートに追加",
@@ -4216,24 +3938,24 @@
             ]
           }
         },
-        "action_count": 3,
+        "action_count": 2,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200323": {
-        "handle": "1000001200323",
-        "url": "https://reamour.jp/products/1000001200323",
-        "title": "スエードハートビジューT",
+      "https://reamour.jp/products/1000001210162": {
+        "handle": "1000001210162",
+        "url": "https://reamour.jp/products/1000001210162",
+        "title": "レースカットソースカート",
         "official_variants": {
           "ピンク": {
-            "id": "52033982366008",
-            "sku": "1000001200323"
+            "id": "51806061429048",
+            "sku": "1000001210162"
           },
           "ブラック": {
-            "id": "52033982398776",
-            "sku": "1000001200330"
+            "id": "51806061461816",
+            "sku": "1000001210179"
           }
         },
-        "observed_at": "2027-01-02T02:04:42.102288+00:00",
+        "observed_at": "2027-01-02T09:01:52.599654+00:00",
         "page": "LIVE",
         "rows": {
           "ピンク": "SOLD_OUT",
@@ -4261,7 +3983,7 @@
           },
           "ブラック": {
             "identity": "ブラック",
-            "text": "ブラック 残り5点 カートに追加",
+            "text": "ブラック 在庫あり カートに追加",
             "conflict": false,
             "actions": [
               {
@@ -4275,37 +3997,31 @@
         "action_count": 2,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200347": {
-        "handle": "1000001200347",
-        "url": "https://reamour.jp/products/1000001200347",
-        "title": "ロゴ刺繍カーディガン",
+      "https://reamour.jp/products/1000001210186": {
+        "handle": "1000001210186",
+        "url": "https://reamour.jp/products/1000001210186",
+        "title": "プリンセスチュールロングスカート",
         "official_variants": {
           "ホワイト": {
-            "id": "52033996816696",
-            "sku": "1000001200347"
+            "id": "51806109040952",
+            "sku": "1000001210186"
           },
           "ピンク": {
-            "id": "52033996849464",
-            "sku": "1000001200354"
-          },
-          "ブラック": {
-            "id": "52033996882232",
-            "sku": "1000001200361"
+            "id": "51806109073720",
+            "sku": "1000001210193"
           }
         },
-        "observed_at": "2027-01-02T02:04:49.482524+00:00",
+        "observed_at": "2027-01-02T09:02:00.599000+00:00",
         "page": "LIVE",
         "rows": {
           "ホワイト": "SOLD_OUT",
-          "ピンク": "SOLD_OUT",
-          "ブラック": "SOLD_OUT"
+          "ピンク": "SOLD_OUT"
         },
         "reason": "two stable rendered buyer controls",
         "launch_at": "",
         "complete_controls": true,
         "visible_labels": [
           "ピンク",
-          "ブラック",
           "ホワイト"
         ],
         "control_evidence": {
@@ -4332,10 +4048,128 @@
                 "enabled": true
               }
             ]
+          }
+        },
+        "action_count": 2,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001210209": {
+        "handle": "1000001210209",
+        "url": "https://reamour.jp/products/1000001210209",
+        "title": "スエードガータースカート",
+        "official_variants": {
+          "ピンク": {
+            "id": "52033985249592",
+            "sku": "1000001210209"
+          },
+          "ブラック": {
+            "id": "52033985282360",
+            "sku": "1000001210216"
+          }
+        },
+        "observed_at": "2027-01-02T09:02:08.592990+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ピンク": "BUYABLE",
+          "ブラック": "BUYABLE"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "ピンク",
+          "ブラック"
+        ],
+        "control_evidence": {
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
           },
           "ブラック": {
             "identity": "ブラック",
-            "text": "ブラック SOLD OUT 再入荷通知を受け取る",
+            "text": "ブラック 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 2,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001210223": {
+        "handle": "1000001210223",
+        "url": "https://reamour.jp/products/1000001210223",
+        "title": "ウエストロゴプリーツスカート",
+        "official_variants": {
+          "ピンク": {
+            "id": "52034036728120",
+            "sku": "1000001210223"
+          },
+          "ブラック": {
+            "id": "52034036760888",
+            "sku": "1000001210230"
+          },
+          "チェック": {
+            "id": "52034036793656",
+            "sku": "1000001210247"
+          }
+        },
+        "observed_at": "2027-01-02T09:02:16.708316+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ピンク": "SOLD_OUT",
+          "ブラック": "BUYABLE",
+          "チェック": "SOLD_OUT"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "チェック",
+          "ピンク",
+          "ブラック"
+        ],
+        "control_evidence": {
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "チェック": {
+            "identity": "チェック",
+            "text": "チェック SOLD OUT 再入荷通知を受け取る",
             "conflict": false,
             "actions": [
               {
@@ -4349,25 +4183,25 @@
         "action_count": 3,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200378": {
-        "handle": "1000001200378",
-        "url": "https://reamour.jp/products/1000001200378",
-        "title": "シャツドッキングロゴトップス",
+      "https://reamour.jp/products/1000001210254": {
+        "handle": "1000001210254",
+        "url": "https://reamour.jp/products/1000001210254",
+        "title": "プリーツフリルアシメスカート",
         "official_variants": {
           "ピンク": {
-            "id": "52388615291192",
-            "sku": "1000001200378"
+            "id": "52388622172472",
+            "sku": "1000001210254"
           },
           "ブラック": {
-            "id": "52388615323960",
-            "sku": "1000001200385"
+            "id": "52388622205240",
+            "sku": "1000001210261"
           },
           "チェック": {
-            "id": "52388615356728",
-            "sku": "1000001200392"
+            "id": "52388622238008",
+            "sku": "1000001210278"
           }
         },
-        "observed_at": "2027-01-02T02:04:56.856599+00:00",
+        "observed_at": "2027-01-02T09:02:24.344972+00:00",
         "page": "LIVE",
         "rows": {
           "ピンク": "SOLD_OUT",
@@ -4423,99 +4257,25 @@
         "action_count": 3,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200408": {
-        "handle": "1000001200408",
-        "url": "https://reamour.jp/products/1000001200408",
-        "title": "フラワーレース配色キャミ",
-        "official_variants": {
-          "ピンク": {
-            "id": "52388629774648",
-            "sku": "1000001200408"
-          },
-          "ブラック": {
-            "id": "52388629807416",
-            "sku": "1000001200415"
-          },
-          "チェック": {
-            "id": "52388629840184",
-            "sku": "1000001200422"
-          }
-        },
-        "observed_at": "2027-01-02T02:05:04.239321+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ピンク": "BUYABLE",
-          "ブラック": "BUYABLE",
-          "チェック": "SOLD_OUT"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "チェック",
-          "ピンク",
-          "ブラック"
-        ],
-        "control_evidence": {
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック 残り2点 カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "チェック": {
-            "identity": "チェック",
-            "text": "チェック SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 3,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200439": {
-        "handle": "1000001200439",
-        "url": "https://reamour.jp/products/1000001200439",
-        "title": "ピンタックロゴ刺繍トップス",
+      "https://reamour.jp/products/1000001210285": {
+        "handle": "1000001210285",
+        "url": "https://reamour.jp/products/1000001210285",
+        "title": "プリーツロゴ刺繍スカート",
         "official_variants": {
           "アイボリー": {
-            "id": "52395861246264",
-            "sku": "1000001200439"
+            "id": "52395895652664",
+            "sku": "1000001210285"
           },
           "ピンク": {
-            "id": "52395861279032",
-            "sku": "1000001200446"
+            "id": "52395895685432",
+            "sku": "1000001210292"
           },
           "グレー": {
-            "id": "52395861311800",
-            "sku": "1000001200453"
+            "id": "52395895718200",
+            "sku": "1000001210308"
           }
         },
-        "observed_at": "2027-01-02T02:05:11.621033+00:00",
+        "observed_at": "2027-01-02T09:02:32.435459+00:00",
         "page": "LIVE",
         "rows": {
           "アイボリー": "SOLD_OUT",
@@ -4545,7 +4305,7 @@
           },
           "ピンク": {
             "identity": "ピンク",
-            "text": "ピンク 在庫あり カートに追加",
+            "text": "ピンク 残り1点 カートに追加",
             "conflict": false,
             "actions": [
               {
@@ -4557,7 +4317,7 @@
           },
           "グレー": {
             "identity": "グレー",
-            "text": "グレー 在庫あり カートに追加",
+            "text": "グレー 残り2点 カートに追加",
             "conflict": false,
             "actions": [
               {
@@ -4571,502 +4331,52 @@
         "action_count": 3,
         "stop": false
       },
-      "https://reamour.jp/products/1000001200460": {
-        "handle": "1000001200460",
-        "url": "https://reamour.jp/products/1000001200460",
-        "title": "ドットチュールリブトップス",
-        "official_variants": {
-          "ホワイト": {
-            "id": "52404055179576",
-            "sku": "1000001200460"
-          },
-          "ピンク": {
-            "id": "52404055212344",
-            "sku": "1000001200477"
-          },
-          "ブラック": {
-            "id": "52404055245112",
-            "sku": "1000001200484"
-          }
-        },
-        "observed_at": "2027-01-02T02:05:19.049944+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ホワイト": "BUYABLE",
-          "ピンク": "BUYABLE",
-          "ブラック": "BUYABLE"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ブラック",
-          "ホワイト"
-        ],
-        "control_evidence": {
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 3,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200514": {
-        "handle": "1000001200514",
-        "url": "https://reamour.jp/products/1000001200514",
-        "title": "フリルオフショルトップス",
+      "https://reamour.jp/products/1000001210315": {
+        "handle": "1000001210315",
+        "url": "https://reamour.jp/products/1000001210315",
+        "title": "レースティアードスカート",
         "official_variants": {
           "アイボリー": {
-            "id": "52600227004728",
-            "sku": "1000001200491"
+            "id": "52600399987000",
+            "sku": "1000001210315"
           },
           "ピンク": {
-            "id": "52600227037496",
-            "sku": "1000001200507"
+            "id": "52600400019768",
+            "sku": "1000001210322"
           },
           "ブラック": {
-            "id": "52600227070264",
-            "sku": "1000001200514"
+            "id": "52600400052536",
+            "sku": "1000001210339"
           }
         },
-        "observed_at": "2027-01-02T02:05:26.439025+00:00",
+        "observed_at": "2027-01-02T09:02:40.747477+00:00",
         "page": "LIVE",
         "rows": {
           "アイボリー": "BUYABLE",
-          "ピンク": "BUYABLE",
-          "ブラック": "BUYABLE"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "アイボリー",
-          "ピンク",
-          "ブラック"
-        ],
-        "control_evidence": {
-          "アイボリー": {
-            "identity": "アイボリー",
-            "text": "アイボリー 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 3,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200545": {
-        "handle": "1000001200545",
-        "url": "https://reamour.jp/products/1000001200545",
-        "title": "ドッキングハートトップス",
-        "official_variants": {
-          "アイボリー": {
-            "id": "52600462311736",
-            "sku": "1000001200521"
-          },
-          "ピンク": {
-            "id": "52600462344504",
-            "sku": "1000001200538"
-          },
-          "ブラック": {
-            "id": "52600462377272",
-            "sku": "1000001200545"
-          }
-        },
-        "observed_at": "2027-01-02T02:05:33.901735+00:00",
-        "page": "LIVE",
-        "rows": {
-          "アイボリー": "BUYABLE",
-          "ピンク": "BUYABLE",
-          "ブラック": "BUYABLE"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "アイボリー",
-          "ピンク",
-          "ブラック"
-        ],
-        "control_evidence": {
-          "アイボリー": {
-            "identity": "アイボリー",
-            "text": "アイボリー 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 残り3点 カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 3,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200583": {
-        "handle": "1000001200583",
-        "url": "https://reamour.jp/products/1000001200583",
-        "title": "オフショルリボントップス",
-        "official_variants": {
-          "ホワイト": {
-            "id": "52600470634808",
-            "sku": "1000001200552"
-          },
-          "ピンク": {
-            "id": "52600470667576",
-            "sku": "1000001200569"
-          },
-          "ブルー": {
-            "id": "52600470700344",
-            "sku": "1000001200576"
-          },
-          "ブラック": {
-            "id": "52600470733112",
-            "sku": "1000001200583"
-          }
-        },
-        "observed_at": "2027-01-02T02:05:41.346258+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ホワイト": "BUYABLE",
-          "ピンク": "BUYABLE",
-          "ブルー": "BUYABLE",
-          "ブラック": "BUYABLE"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ブラック",
-          "ブルー",
-          "ホワイト"
-        ],
-        "control_evidence": {
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブルー": {
-            "identity": "ブルー",
-            "text": "ブルー 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 4,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200866": {
-        "handle": "1000001200866",
-        "url": "https://reamour.jp/products/1000001200866",
-        "title": "フラワーレースオフショル",
-        "official_variants": {
-          "ホワイト": {
-            "id": "52686505476408",
-            "sku": "1000001200842"
-          },
-          "ピンク": {
-            "id": "52686505509176",
-            "sku": "1000001200859"
-          },
-          "ブラック": {
-            "id": "52686505541944",
-            "sku": "1000001200866"
-          }
-        },
-        "observed_at": "2027-01-02T02:05:48.792140+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ホワイト": "BUYABLE",
-          "ピンク": "BUYABLE",
-          "ブラック": "SOLD_OUT"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ブラック",
-          "ホワイト"
-        ],
-        "control_evidence": {
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 3,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200934": {
-        "handle": "1000001200934",
-        "url": "https://reamour.jp/products/1000001200934",
-        "title": "ツイードオフショルジャケット",
-        "official_variants": {
-          "ホワイト": {
-            "id": "52756400374072",
-            "sku": "1000001200934"
-          },
-          "ピンク": {
-            "id": "52756400406840",
-            "sku": "1000001200941"
-          },
-          "ブラック": {
-            "id": "52756400439608",
-            "sku": "1000001200958"
-          }
-        },
-        "observed_at": "2027-01-02T02:05:56.183730+00:00",
-        "page": "LIVE",
-        "rows": {
-          "ホワイト": "SOLD_OUT",
-          "ピンク": "BUYABLE",
-          "ブラック": "SOLD_OUT"
-        },
-        "reason": "two stable rendered buyer controls",
-        "launch_at": "",
-        "complete_controls": true,
-        "visible_labels": [
-          "ピンク",
-          "ブラック",
-          "ホワイト"
-        ],
-        "control_evidence": {
-          "ホワイト": {
-            "identity": "ホワイト",
-            "text": "ホワイト SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ピンク": {
-            "identity": "ピンク",
-            "text": "ピンク 在庫あり カートに追加",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "カートに追加",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          },
-          "ブラック": {
-            "identity": "ブラック",
-            "text": "ブラック SOLD OUT 再入荷通知を受け取る",
-            "conflict": false,
-            "actions": [
-              {
-                "label": "再入荷通知を受け取る",
-                "visible": true,
-                "enabled": true
-              }
-            ]
-          }
-        },
-        "action_count": 3,
-        "stop": false
-      },
-      "https://reamour.jp/products/1000001200965": {
-        "handle": "1000001200965",
-        "url": "https://reamour.jp/products/1000001200965",
-        "title": "ビジュースエードトップス",
-        "official_variants": {
-          "ピンク": {
-            "id": "52867536978232",
-            "sku": "1000001200972"
-          },
-          "アイボリー": {
-            "id": "52867536945464",
-            "sku": "1000001200965"
-          },
-          "グレー": {
-            "id": "52867537011000",
-            "sku": "1000001200989"
-          }
-        },
-        "observed_at": "2027-01-02T02:06:03.573902+00:00",
-        "page": "LIVE",
-        "rows": {
           "ピンク": "SOLD_OUT",
-          "アイボリー": "BUYABLE",
-          "グレー": "SOLD_OUT"
+          "ブラック": "BUYABLE"
         },
         "reason": "two stable rendered buyer controls",
         "launch_at": "",
         "complete_controls": true,
         "visible_labels": [
           "アイボリー",
-          "グレー",
-          "ピンク"
+          "ピンク",
+          "ブラック"
         ],
         "control_evidence": {
+          "アイボリー": {
+            "identity": "アイボリー",
+            "text": "アイボリー 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
           "ピンク": {
             "identity": "ピンク",
             "text": "ピンク SOLD OUT 再入荷通知を受け取る",
@@ -5079,13 +4389,149 @@
               }
             ]
           },
-          "アイボリー": {
-            "identity": "アイボリー",
-            "text": "アイボリー 残り3点 カートに追加",
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック 残り3点 カートに追加",
             "conflict": false,
             "actions": [
               {
                 "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 3,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001210520": {
+        "handle": "1000001210520",
+        "url": "https://reamour.jp/products/1000001210520",
+        "title": "フラワーレースバルーンスカート",
+        "official_variants": {
+          "ホワイト": {
+            "id": "52686530740536",
+            "sku": "1000001210506"
+          },
+          "ピンク": {
+            "id": "52686530773304",
+            "sku": "1000001210513"
+          },
+          "ブラック": {
+            "id": "52686530806072",
+            "sku": "1000001210520"
+          }
+        },
+        "observed_at": "2027-01-02T09:02:48.785167+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ホワイト": "BUYABLE",
+          "ピンク": "BUYABLE",
+          "ブラック": "BUYABLE"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "ピンク",
+          "ブラック",
+          "ホワイト"
+        ],
+        "control_evidence": {
+          "ホワイト": {
+            "identity": "ホワイト",
+            "text": "ホワイト 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク 残り4点 カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック 残り3点 カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 3,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001210551": {
+        "handle": "1000001210551",
+        "url": "https://reamour.jp/products/1000001210551",
+        "title": "ハートレーススウェットパンツ",
+        "official_variants": {
+          "ピンク": {
+            "id": "52686625145144",
+            "sku": "1000001210537"
+          },
+          "ブルー": {
+            "id": "52686625177912",
+            "sku": "1000001210544"
+          },
+          "グレー": {
+            "id": "52686625210680",
+            "sku": "1000001210551"
+          }
+        },
+        "observed_at": "2027-01-02T09:02:56.912345+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ピンク": "BUYABLE",
+          "ブルー": "SOLD_OUT",
+          "グレー": "SOLD_OUT"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "グレー",
+          "ピンク",
+          "ブルー"
+        ],
+        "control_evidence": {
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク 残り1点 カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ブルー": {
+            "identity": "ブルー",
+            "text": "ブルー SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
                 "visible": true,
                 "enabled": true
               }
@@ -5106,11 +4552,457 @@
         },
         "action_count": 3,
         "stop": false
+      },
+      "https://reamour.jp/products/1000001210599": {
+        "handle": "1000001210599",
+        "url": "https://reamour.jp/products/1000001210599",
+        "title": "ツイードフィッシュテールスカート",
+        "official_variants": {
+          "ピンク": {
+            "id": "52756400505144",
+            "sku": "1000001210605"
+          },
+          "ブラック": {
+            "id": "52756400537912",
+            "sku": "1000001210612"
+          },
+          "ホワイト": {
+            "id": "52756400472376",
+            "sku": "1000001210599"
+          }
+        },
+        "observed_at": "2027-01-02T09:03:04.987974+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ピンク": "BUYABLE",
+          "ブラック": "SOLD_OUT",
+          "ホワイト": "SOLD_OUT"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "ピンク",
+          "ブラック",
+          "ホワイト"
+        ],
+        "control_evidence": {
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ホワイト": {
+            "identity": "ホワイト",
+            "text": "ホワイト SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 3,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001210629": {
+        "handle": "1000001210629",
+        "url": "https://reamour.jp/products/1000001210629",
+        "title": "スエードフリルスカート",
+        "official_variants": {
+          "アイボリー": {
+            "id": "52867537076536",
+            "sku": "1000001210629"
+          },
+          "ピンク": {
+            "id": "52867537109304",
+            "sku": "1000001210636"
+          },
+          "グレー": {
+            "id": "52867537142072",
+            "sku": "1000001210643"
+          }
+        },
+        "observed_at": "2027-01-02T09:03:12.675190+00:00",
+        "page": "LIVE",
+        "rows": {
+          "アイボリー": "BUYABLE",
+          "ピンク": "SOLD_OUT",
+          "グレー": "SOLD_OUT"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "アイボリー",
+          "グレー",
+          "ピンク"
+        ],
+        "control_evidence": {
+          "アイボリー": {
+            "identity": "アイボリー",
+            "text": "アイボリー 残り2点 カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "グレー": {
+            "identity": "グレー",
+            "text": "グレー SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 3,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001210667": {
+        "handle": "1000001210667",
+        "url": "https://reamour.jp/products/1000001210667",
+        "title": "ルミエールツイードフリルスカート",
+        "official_variants": {
+          "アイボリー": {
+            "id": "53597465182520",
+            "sku": "1000001210650"
+          },
+          "ブラック": {
+            "id": "53597465215288",
+            "sku": "1000001210667"
+          }
+        },
+        "observed_at": "2027-01-02T09:03:20.290251+00:00",
+        "page": "LIVE",
+        "rows": {
+          "アイボリー": "BUYABLE",
+          "ブラック": "BUYABLE"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "アイボリー",
+          "ブラック"
+        ],
+        "control_evidence": {
+          "アイボリー": {
+            "identity": "アイボリー",
+            "text": "アイボリー 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 2,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001220031": {
+        "handle": "1000001220031",
+        "url": "https://reamour.jp/products/1000001220031",
+        "title": "ワンショルトレーナーワンピ",
+        "official_variants": {
+          "ピンク": {
+            "id": "51314344067384",
+            "sku": "1000001220031"
+          },
+          "千鳥": {
+            "id": "51314344100152",
+            "sku": "1000001220048"
+          }
+        },
+        "observed_at": "2027-01-02T09:03:28.207071+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ピンク": "BUYABLE",
+          "千鳥": "SOLD_OUT"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "ピンク",
+          "千鳥"
+        ],
+        "control_evidence": {
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク 残り1点 カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "千鳥": {
+            "identity": "千鳥",
+            "text": "千鳥 SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 2,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001220048": {
+        "handle": "1000001220048",
+        "url": "https://reamour.jp/products/1000001220048",
+        "title": "配色レイヤードワンピ",
+        "official_variants": {
+          "ブラック": {
+            "id": "51097113592120",
+            "sku": "1000001220017"
+          },
+          "ピンク": {
+            "id": "51097113624888",
+            "sku": "1000001220024"
+          }
+        },
+        "observed_at": "2027-01-02T09:03:36.524773+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ブラック": "SOLD_OUT",
+          "ピンク": "SOLD_OUT"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "ピンク",
+          "ブラック"
+        ],
+        "control_evidence": {
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 2,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001220055": {
+        "handle": "1000001220055",
+        "url": "https://reamour.jp/products/1000001220055",
+        "title": "オフショルニットワンピ",
+        "official_variants": {
+          "ピンク": {
+            "id": "51315652198712",
+            "sku": "1000001220055"
+          },
+          "ホワイト": {
+            "id": "51315652231480",
+            "sku": "1000001220079"
+          },
+          "ブラック": {
+            "id": "51315652264248",
+            "sku": "1000001220062"
+          }
+        },
+        "observed_at": "2027-01-02T09:03:44.503100+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ピンク": "SOLD_OUT",
+          "ホワイト": "SOLD_OUT",
+          "ブラック": "BUYABLE"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "ピンク",
+          "ブラック",
+          "ホワイト"
+        ],
+        "control_evidence": {
+          "ピンク": {
+            "identity": "ピンク",
+            "text": "ピンク SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ホワイト": {
+            "identity": "ホワイト",
+            "text": "ホワイト SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック 在庫あり カートに追加",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "カートに追加",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 3,
+        "stop": false
+      },
+      "https://reamour.jp/products/1000001220086": {
+        "handle": "1000001220086",
+        "url": "https://reamour.jp/products/1000001220086",
+        "title": "フリルドールジャンスカ",
+        "official_variants": {
+          "ブラック": {
+            "id": "51315881476408",
+            "sku": "1000001220086"
+          },
+          "ドット": {
+            "id": "51315881509176",
+            "sku": "1000001220093"
+          }
+        },
+        "observed_at": "2027-01-02T09:03:52.110160+00:00",
+        "page": "LIVE",
+        "rows": {
+          "ブラック": "SOLD_OUT",
+          "ドット": "SOLD_OUT"
+        },
+        "reason": "two stable rendered buyer controls",
+        "launch_at": "",
+        "complete_controls": true,
+        "visible_labels": [
+          "ドット",
+          "ブラック"
+        ],
+        "control_evidence": {
+          "ブラック": {
+            "identity": "ブラック",
+            "text": "ブラック SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          },
+          "ドット": {
+            "identity": "ドット",
+            "text": "ドット SOLD OUT 再入荷通知を受け取る",
+            "conflict": false,
+            "actions": [
+              {
+                "label": "再入荷通知を受け取る",
+                "visible": true,
+                "enabled": true
+              }
+            ]
+          }
+        },
+        "action_count": 2,
+        "stop": false
       }
     }
   },
   "_disappearance_formal_run": {
-    "number": 8,
-    "id": "53233129271"
+    "number": 9,
+    "id": "53275478328"
   }
 }
