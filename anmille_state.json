@@ -6762,7 +6762,7 @@
     "https://evelyn.tokyo.jp/item/detail/1_2_AND-443_1?menu_store_id=3",
     "https://evelyn.tokyo.jp/item/detail/1_2_AND-443_2?menu_store_id=3"
    ],
-   "image": "https://evelyn.tokyo.jp/photo/26AW/AND-443/s-AND-443_02-1.jpg?1796088888",
+   "image": "https://evelyn.tokyo.jp/photo/26AW/AND-443/s-AND-443_11-1.jpg?1796088888",
    "skus": {
     "11-04": {
      "label": "ピンク(11) / F",
@@ -6780,7 +6780,7 @@
      "label": "オフホワイト(02) / F",
      "color": "02",
      "size": "F",
-     "state": "OK",
+     "state": "OUT",
      "price": 9900,
      "original": 11000,
      "opens_at_jst": "",
@@ -15244,7 +15244,7 @@
      "label": "オフホワイト(02) / F",
      "color": "02",
      "size": "F",
-     "state": "OK",
+     "state": "OUT",
      "price": 5340,
      "original": 8900,
      "opens_at_jst": "",
@@ -16994,7 +16994,7 @@
    "urls": [
     "https://evelyn.tokyo.jp/item/detail/1_2_ANY-278_2?menu_store_id=3"
    ],
-   "image": "https://evelyn.tokyo.jp/photo/24SS/ANY-278/s-ANY-278_341-1.jpg?1730362763",
+   "image": "https://evelyn.tokyo.jp/photo/24SS/ANY-278/s-ANY-278_50-1.jpg?1730362763",
    "skus": {
     "50-02": {
      "label": "インディゴ(50) / M",
@@ -17024,7 +17024,7 @@
      "label": "濃インディゴ(341) / S",
      "color": "341",
      "size": "S",
-     "state": "OK",
+     "state": "OUT",
      "price": 4400,
      "original": 11000,
      "opens_at_jst": "",
@@ -17832,20 +17832,20 @@
  "pending": [],
  "sku_absent_count": {},
  "sku_absence_round": {
-  "id": "53243496075",
-  "number": 33
+  "id": "53287117853",
+  "number": 34
  },
  "summary": {
-  "at": "2027-01-02T13:05:39.148389+09:00",
+  "at": "2027-01-02T20:09:32.548637+09:00",
   "cards": 624,
   "catalog_products": 264,
   "parsed": 264,
   "unknown": {},
   "skus": 653,
-  "ok": 450,
-  "out": 203,
+  "ok": 447,
+  "out": 206,
   "upcoming": 0,
-  "events": 1,
+  "events": 3,
   "baseline": false,
   "pending": 0
  }
