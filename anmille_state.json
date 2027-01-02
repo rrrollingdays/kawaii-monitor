@@ -9002,7 +9002,7 @@
     "https://evelyn.tokyo.jp/item/detail/1_2_ANG-111_1?menu_store_id=3",
     "https://evelyn.tokyo.jp/item/detail/1_2_ANG-111_2?menu_store_id=3"
    ],
-   "image": "https://evelyn.tokyo.jp/photo/26AW/ANG-111/s-ANG-111_11-1.jpg?1794278978",
+   "image": "https://evelyn.tokyo.jp/photo/26AW/ANG-111/s-ANG-111_225-1.jpg?1794357387",
    "skus": {
     "02-04": {
      "label": "オフホワイト(02) / F",
@@ -9032,7 +9032,7 @@
      "label": "ピンク(11) / F",
      "color": "11",
      "size": "F",
-     "state": "OK",
+     "state": "OUT",
      "price": 5340,
      "original": 8900,
      "opens_at_jst": "",
@@ -11703,7 +11703,7 @@
      "label": "チャコール(09) / F",
      "color": "09",
      "size": "F",
-     "state": "OK",
+     "state": "OUT",
      "price": 4440,
      "original": 7400,
      "opens_at_jst": "",
@@ -17832,20 +17832,20 @@
  "pending": [],
  "sku_absent_count": {},
  "sku_absence_round": {
-  "id": "53287117853",
-  "number": 34
+  "id": "53330212196",
+  "number": 35
  },
  "summary": {
-  "at": "2027-01-02T20:09:32.548637+09:00",
+  "at": "2027-01-03T02:30:56.896564+09:00",
   "cards": 624,
   "catalog_products": 264,
   "parsed": 264,
   "unknown": {},
   "skus": 653,
-  "ok": 447,
-  "out": 206,
+  "ok": 445,
+  "out": 208,
   "upcoming": 0,
-  "events": 3,
+  "events": 2,
   "baseline": false,
   "pending": 0
  }
