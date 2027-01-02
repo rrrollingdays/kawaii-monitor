@@ -6954,13 +6954,13 @@
     "https://evelyn.tokyo.jp/item/detail/1_2_AND-447_1?menu_store_id=3",
     "https://evelyn.tokyo.jp/item/detail/1_2_AND-447_2?menu_store_id=3"
    ],
-   "image": "https://evelyn.tokyo.jp/photo/26AW/AND-447/s-AND-447_18-1.jpg?1792146423",
+   "image": "https://evelyn.tokyo.jp/photo/26AW/AND-447/s-AND-447_02-1.jpg?1792146423",
    "skus": {
     "18-04": {
      "label": "ブラック(18) / F",
      "color": "18",
      "size": "F",
-     "state": "OK",
+     "state": "OUT",
      "price": 5880,
      "original": 9800,
      "opens_at_jst": "",
@@ -17832,20 +17832,20 @@
  "pending": [],
  "sku_absent_count": {},
  "sku_absence_round": {
-  "id": "53217088398",
-  "number": 32
+  "id": "53243496075",
+  "number": 33
  },
  "summary": {
-  "at": "2027-01-02T08:55:06.795522+09:00",
+  "at": "2027-01-02T13:05:39.148389+09:00",
   "cards": 624,
   "catalog_products": 264,
   "parsed": 264,
   "unknown": {},
   "skus": 653,
-  "ok": 451,
-  "out": 202,
+  "ok": 450,
+  "out": 203,
   "upcoming": 0,
-  "events": 0,
+  "events": 1,
   "baseline": false,
   "pending": 0
  }
